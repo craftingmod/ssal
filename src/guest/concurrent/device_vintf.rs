@@ -28,6 +28,7 @@ const HIDDEN_HAL_TOKENS: &[&str] = &[
     "drm",
     "c2",
 ];
+const HIDDEN_INTERFACE_NAMES: &[&str] = &["IRemotelyProvisionedComponent"];
 const DEVICE_VINTF_PARTITIONS: &[&str] = &["vendor", "odm"];
 const UNAVAILABLE_FEATURES_XML: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <permissions>
@@ -93,6 +94,7 @@ const AVAILABLE_FEATURES_XML: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 #[derive(Default, Debug, PartialEq, Eq)]
 struct OverlayStats {
     removed_hals: usize,
+    removed_interfaces: usize,
     skipped_fragments: usize,
 }
 
@@ -100,6 +102,7 @@ struct OverlayStats {
 struct FilterResult {
     xml: String,
     removed_hals: usize,
+    removed_interfaces: usize,
     remaining_hals: usize,
 }
 
@@ -128,9 +131,10 @@ pub(in crate::guest) fn install_overlay(
         copy_and_filter_dir(&target, &staging, false, &fallback_label, &mut stats)?;
         mounts.bind(&staging, &target, true, true)?;
         println!(
-            "Guest device VINTF overlay partition={partition} dir={} removed_hals={} skipped_fragments={}",
+            "Guest device VINTF overlay partition={partition} dir={} removed_hals={} removed_interfaces={} skipped_fragments={}",
             target.display(),
             stats.removed_hals,
+            stats.removed_interfaces,
             stats.skipped_fragments
         );
     }
@@ -240,6 +244,7 @@ fn copy_and_filter_dir(
             if let Ok(content) = fs::read_to_string(&src_path) {
                 let filtered = filter_manifest_xml(&content);
                 stats.removed_hals += filtered.removed_hals;
+                stats.removed_interfaces += filtered.removed_interfaces;
                 if in_manifest_subdir && filtered.removed_hals > 0 && filtered.remaining_hals == 0
                 {
                     stats.skipped_fragments += 1;
@@ -285,6 +290,7 @@ fn is_hidden_hal_name(hal_name: &str) -> bool {
         }) {
             return true;
         }
+        // Bluetooth hard coded
         if lower == "bluetooth_hci" || lower == "bluetooth-hci" {
             return true;
         }
@@ -297,38 +303,106 @@ fn is_hidden_hal_name(hal_name: &str) -> bool {
     has_bluetooth && has_hci
 }
 
+fn is_hidden_interface_name(interface_name: &str) -> bool {
+    let trimmed = interface_name.trim();
+    HIDDEN_INTERFACE_NAMES
+        .iter()
+        .any(|hidden| trimmed.eq_ignore_ascii_case(hidden))
+}
+
+fn is_hidden_fqname(fqname: &str) -> bool {
+    let before_instance = fqname.trim().split('/').next().unwrap_or("");
+    let interface = before_instance
+        .rsplit("::")
+        .next()
+        .unwrap_or(before_instance);
+    is_hidden_interface_name(interface)
+}
+
+struct HalInnerFilterResult {
+    xml: String,
+    removed_interfaces: usize,
+    remaining_interfaces: usize,
+}
+
+fn filter_hal_inner(hal_inner: &str) -> HalInnerFilterResult {
+    let mut out = String::with_capacity(hal_inner.len());
+    let mut cursor = 0;
+    let mut removed_interfaces = 0;
+    let mut remaining_interfaces = 0;
+
+    while let Some((item_start, is_interface)) = find_next_interface_or_fqname(hal_inner, cursor) {
+        let close_tag = if is_interface {
+            "</interface>"
+        } else {
+            "</fqname>"
+        };
+        let Some((item_end, inner_start, inner_end)) =
+            find_tag_bounds(hal_inner, item_start, close_tag)
+        else {
+            break;
+        };
+
+        let hidden = if is_interface {
+            extract_name_tag(&hal_inner[inner_start..inner_end])
+                .is_some_and(is_hidden_interface_name)
+        } else {
+            is_hidden_fqname(&hal_inner[inner_start..inner_end])
+        };
+
+        if hidden {
+            cursor = append_without_block(&mut out, hal_inner, cursor, item_start, item_end);
+            removed_interfaces += 1;
+        } else {
+            out.push_str(&hal_inner[cursor..item_end]);
+            cursor = item_end;
+            remaining_interfaces += 1;
+        }
+    }
+
+    out.push_str(&hal_inner[cursor..]);
+    HalInnerFilterResult {
+        xml: out,
+        removed_interfaces,
+        remaining_interfaces,
+    }
+}
+
 fn filter_manifest_xml(xml: &str) -> FilterResult {
     let mut out = String::with_capacity(xml.len());
     let mut cursor = 0;
     let mut removed_hals = 0;
+    let mut removed_interfaces = 0;
     let mut remaining_hals = 0;
 
-    while let Some(hal_start) = find_next_hal_open(xml, cursor) {
-        let Some((hal_end, inner_start, inner_end)) = find_hal_bounds(xml, hal_start) else {
+    while let Some(hal_start) = find_next_tag_open(xml, cursor, "hal") {
+        let Some((hal_end, inner_start, inner_end)) = find_tag_bounds(xml, hal_start, "</hal>")
+        else {
             break;
         };
 
-        let hal_name = extract_hal_name(&xml[inner_start..inner_end]);
+        let hal_name = extract_name_tag(&xml[inner_start..inner_end]);
         if hal_name.is_some_and(is_hidden_hal_name) {
-            // Trim leading horizontal whitespace on the removed <hal> line and trailing newline.
-            let line_prefix_start = xml[cursor..hal_start]
-                .rfind('\n')
-                .map_or(cursor, |nl| cursor + nl + 1);
-            let before = if xml[line_prefix_start..hal_start]
-                .bytes()
-                .all(|b| b == b' ' || b == b'\t')
-            {
-                &xml[cursor..line_prefix_start]
-            } else {
-                &xml[cursor..hal_start]
-            };
-            out.push_str(before);
-            cursor = skip_trailing_newline(xml, hal_end);
+            cursor = append_without_block(&mut out, xml, cursor, hal_start, hal_end);
             removed_hals += 1;
         } else {
-            out.push_str(&xml[cursor..hal_end]);
-            cursor = hal_end;
-            remaining_hals += 1;
+            let inner_filtered = filter_hal_inner(&xml[inner_start..inner_end]);
+            if inner_filtered.removed_interfaces > 0 && inner_filtered.remaining_interfaces == 0 {
+                cursor = append_without_block(&mut out, xml, cursor, hal_start, hal_end);
+                removed_hals += 1;
+                removed_interfaces += inner_filtered.removed_interfaces;
+            } else if inner_filtered.removed_interfaces > 0 {
+                out.push_str(&xml[cursor..inner_start]);
+                out.push_str(&inner_filtered.xml);
+                out.push_str(&xml[inner_end..hal_end]);
+                cursor = hal_end;
+                removed_interfaces += inner_filtered.removed_interfaces;
+                remaining_hals += 1;
+            } else {
+                out.push_str(&xml[cursor..hal_end]);
+                cursor = hal_end;
+                remaining_hals += 1;
+            }
         }
     }
 
@@ -336,8 +410,32 @@ fn filter_manifest_xml(xml: &str) -> FilterResult {
     FilterResult {
         xml: out,
         removed_hals,
+        removed_interfaces,
         remaining_hals,
     }
+}
+
+fn append_without_block(
+    out: &mut String,
+    xml: &str,
+    cursor: usize,
+    block_start: usize,
+    block_end: usize,
+) -> usize {
+    // Trim leading horizontal whitespace on the removed tag line and trailing newline.
+    let line_prefix_start = xml[cursor..block_start]
+        .rfind('\n')
+        .map_or(cursor, |nl| cursor + nl + 1);
+    let before = if xml[line_prefix_start..block_start]
+        .bytes()
+        .all(|b| b == b' ' || b == b'\t')
+    {
+        &xml[cursor..line_prefix_start]
+    } else {
+        &xml[cursor..block_start]
+    };
+    out.push_str(before);
+    skip_trailing_newline(xml, block_end)
 }
 
 fn skip_trailing_newline(xml: &str, pos: usize) -> usize {
@@ -351,8 +449,20 @@ fn skip_trailing_newline(xml: &str, pos: usize) -> usize {
     }
 }
 
-fn find_next_hal_open(xml: &str, mut pos: usize) -> Option<usize> {
+fn find_next_interface_or_fqname(xml: &str, pos: usize) -> Option<(usize, bool)> {
+    let next_iface = find_next_tag_open(xml, pos, "interface");
+    let next_fqname = find_next_tag_open(xml, pos, "fqname");
+    match (next_iface, next_fqname) {
+        (Some(a), Some(b)) => Some(if a <= b { (a, true) } else { (b, false) }),
+        (Some(a), None) => Some((a, true)),
+        (None, Some(b)) => Some((b, false)),
+        (None, None) => None,
+    }
+}
+
+fn find_next_tag_open(xml: &str, mut pos: usize, tag: &str) -> Option<usize> {
     let bytes = xml.as_bytes();
+    let open_prefix = format!("<{tag}");
     while pos < bytes.len() {
         if xml[pos..].starts_with("<!--") {
             pos = xml[pos + 4..]
@@ -366,8 +476,8 @@ fn find_next_hal_open(xml: &str, mut pos: usize) -> Option<usize> {
                 .map_or(bytes.len(), |end| pos + 9 + end + 3);
             continue;
         }
-        if xml[pos..].starts_with("<hal") {
-            let next = bytes.get(pos + 4).copied();
+        if xml[pos..].starts_with(&open_prefix) {
+            let next = bytes.get(pos + open_prefix.len()).copied();
             if matches!(next, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')) {
                 return Some(pos);
             }
@@ -377,9 +487,9 @@ fn find_next_hal_open(xml: &str, mut pos: usize) -> Option<usize> {
     None
 }
 
-fn find_hal_bounds(xml: &str, hal_start: usize) -> Option<(usize, usize, usize)> {
-    let open_end = xml[hal_start..].find('>')? + hal_start;
-    if open_end > hal_start && xml.as_bytes()[open_end - 1] == b'/' {
+fn find_tag_bounds(xml: &str, tag_start: usize, close_tag: &str) -> Option<(usize, usize, usize)> {
+    let open_end = xml[tag_start..].find('>')? + tag_start;
+    if open_end > tag_start && xml.as_bytes()[open_end - 1] == b'/' {
         return Some((open_end + 1, open_end, open_end));
     }
     let inner_start = open_end + 1;
@@ -392,30 +502,30 @@ fn find_hal_bounds(xml: &str, hal_start: usize) -> Option<(usize, usize, usize)>
                 .map_or(bytes.len(), |end| pos + 4 + end + 3);
             continue;
         }
-        if xml[pos..].starts_with("</hal>") {
-            return Some((pos + 6, inner_start, pos));
+        if xml[pos..].starts_with(close_tag) {
+            return Some((pos + close_tag.len(), inner_start, pos));
         }
         pos += 1;
     }
     None
 }
 
-fn extract_hal_name(hal_inner: &str) -> Option<&str> {
+fn extract_name_tag(inner: &str) -> Option<&str> {
     let mut pos = 0;
-    let bytes = hal_inner.as_bytes();
+    let bytes = inner.as_bytes();
     while pos < bytes.len() {
-        if hal_inner[pos..].starts_with("<!--") {
-            pos = hal_inner[pos + 4..]
+        if inner[pos..].starts_with("<!--") {
+            pos = inner[pos + 4..]
                 .find("-->")
                 .map_or(bytes.len(), |end| pos + 4 + end + 3);
             continue;
         }
-        if hal_inner[pos..].starts_with("<name") {
+        if inner[pos..].starts_with("<name") {
             let next = bytes.get(pos + 5).copied();
             if matches!(next, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>')) {
-                let open_end = hal_inner[pos..].find('>')? + pos;
-                let close_start = hal_inner[open_end + 1..].find("</name>")? + open_end + 1;
-                return Some(hal_inner[open_end + 1..close_start].trim());
+                let open_end = inner[pos..].find('>')? + pos;
+                let close_start = inner[open_end + 1..].find("</name>")? + open_end + 1;
+                return Some(inner[open_end + 1..close_start].trim());
             }
         }
         pos += 1;
@@ -500,5 +610,55 @@ mod tests {
         let result = filter_manifest_xml(fragment);
         assert_eq!(result.removed_hals, 1);
         assert_eq!(result.remaining_hals, 0);
+    }
+
+    #[test]
+    fn strips_remotely_provisioned_component_interface_and_fqname() {
+        let input = r#"<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.security.keymint</name>
+        <version>3</version>
+        <interface>
+            <name>IKeyMintDevice</name>
+            <instance>default</instance>
+        </interface>
+        <interface>
+            <name>IRemotelyProvisionedComponent</name>
+            <instance>default</instance>
+        </interface>
+        <fqname>IKeyMintDevice/strongbox</fqname>
+        <fqname>IRemotelyProvisionedComponent/strongbox</fqname>
+    </hal>
+</manifest>
+"#;
+        let result = filter_manifest_xml(input);
+        assert_eq!(result.removed_hals, 0);
+        assert_eq!(result.removed_interfaces, 2);
+        assert_eq!(result.remaining_hals, 1);
+        assert!(result.xml.contains("android.hardware.security.keymint"));
+        assert!(result.xml.contains("IKeyMintDevice"));
+        assert!(result.xml.contains("IKeyMintDevice/strongbox"));
+        assert!(!result.xml.contains("IRemotelyProvisionedComponent"));
+    }
+
+    #[test]
+    fn removes_hal_when_only_remotely_provisioned_component_remains() {
+        let fragment = r#"<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.security.rkp</name>
+        <version>3</version>
+        <interface>
+            <name>IRemotelyProvisionedComponent</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</manifest>
+"#;
+        let result = filter_manifest_xml(fragment);
+        assert_eq!(result.removed_hals, 1);
+        assert_eq!(result.removed_interfaces, 1);
+        assert_eq!(result.remaining_hals, 0);
+        assert!(!result.xml.contains("android.hardware.security.rkp"));
+        assert!(!result.xml.contains("IRemotelyProvisionedComponent"));
     }
 }

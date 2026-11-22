@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::{
-    atomic::{AtomicI32, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
+    mpsc::{SyncSender, TrySendError},
     Arc, Mutex,
 };
 
@@ -12,8 +13,42 @@ const PACKET_MAGIC: u32 = 0x5353_414C; // 'SSAL'
 const PACKET_VERSION: u32 = 1;
 const DEFAULT_SOCKET: &str = "@ssal-virtual-composer-presenter";
 const MAX_SCM_FDS: usize = 32;
-pub const DEFAULT_VSYNC_PERIOD_NS: i32 = 16_666_667;
 const DISPLAY_MAGIC: u32 = 0x5344_4953; // 'SDIS'
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayMode {
+    pub width: i32,
+    pub height: i32,
+    pub period_ns: i32,
+}
+
+impl Default for DisplayMode {
+    fn default() -> Self {
+        Self {
+            width: 1080,
+            height: 1920,
+            period_ns: 16_666_667,
+        }
+    }
+}
+
+struct DisplayModes {
+    config_id: i32,
+    active: DisplayMode,
+    listeners: Vec<SyncSender<()>>,
+}
+
+impl DisplayModes {
+    fn update(&mut self, mode: DisplayMode) {
+        if self.active == mode {
+            return;
+        }
+        self.config_id += 1;
+        self.active = mode;
+        self.listeners
+            .retain(|listener| listener.try_send(()) != Err(TrySendError::Disconnected(())));
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -33,6 +68,8 @@ struct PresenterPacketHeader {
 struct CachedHandle {
     fds: Vec<OwnedFd>,
     ints: Vec<i32>,
+    width: u32,
+    height: u32,
     sent_generation: u64,
 }
 
@@ -52,8 +89,6 @@ enum Mode {
 
 struct LastFrame {
     slot: i32,
-    width: u32,
-    height: u32,
     format: u32,
     dataspace: i32,
     acquire_fence: Option<OwnedFd>,
@@ -65,7 +100,7 @@ pub struct PresenterBridge {
     generation: Arc<AtomicU64>,
     slots: Arc<Mutex<BTreeMap<i32, CachedHandle>>>,
     last_frame: Arc<Mutex<Option<LastFrame>>>,
-    vsync_period_ns: Arc<AtomicI32>,
+    display_modes: Arc<Mutex<DisplayModes>>,
     releases: Arc<Mutex<Option<release::Tracker>>>,
 }
 
@@ -91,7 +126,11 @@ impl PresenterBridge {
         let generation = Arc::new(AtomicU64::new(0));
         let slots = Arc::new(Mutex::new(BTreeMap::new()));
         let last_frame = Arc::new(Mutex::new(None));
-        let vsync_period_ns = Arc::new(AtomicI32::new(DEFAULT_VSYNC_PERIOD_NS));
+        let display_modes = Arc::new(Mutex::new(DisplayModes {
+            config_id: 0,
+            active: DisplayMode::default(),
+            listeners: Vec::new(),
+        }));
         let releases = Arc::new(Mutex::new(None));
 
         if let Ok(fd_str) = std::env::var("SSAL_PRESENTER_FD") {
@@ -121,7 +160,7 @@ impl PresenterBridge {
                         let gen_clone = Arc::clone(&generation);
                         let slots_clone = Arc::clone(&slots);
                         let last_clone = Arc::clone(&last_frame);
-                        let period = Arc::clone(&vsync_period_ns);
+                        let modes = Arc::clone(&display_modes);
                         let release_clone = Arc::clone(&releases);
                         std::thread::spawn(move || {
                             control_loop(
@@ -130,7 +169,7 @@ impl PresenterBridge {
                                 gen_clone,
                                 slots_clone,
                                 last_clone,
-                                period,
+                                modes,
                                 release_clone,
                             )
                         });
@@ -140,7 +179,7 @@ impl PresenterBridge {
                         generation,
                         slots,
                         last_frame,
-                        vsync_period_ns,
+                        display_modes,
                         releases,
                     };
                 }
@@ -159,16 +198,21 @@ impl PresenterBridge {
             generation,
             slots,
             last_frame,
-            vsync_period_ns,
+            display_modes,
             releases,
         }
     }
 
-    pub fn vsync_period_ns(&self) -> i32 {
-        self.vsync_period_ns.load(Ordering::Relaxed)
+    pub fn display_config(&self) -> (i32, DisplayMode) {
+        let modes = self.display_modes.lock().unwrap();
+        (modes.config_id, modes.active)
     }
 
-    pub fn cache_handle(&self, slot: i32, fds: Vec<OwnedFd>, ints: Vec<i32>) {
+    pub fn subscribe_display_changes(&self, sender: SyncSender<()>) {
+        self.display_modes.lock().unwrap().listeners.push(sender);
+    }
+
+    pub fn cache_handle(&self, slot: i32, fds: Vec<OwnedFd>, ints: Vec<i32>, mode: DisplayMode) {
         let mut last_frame = self.last_frame.lock().unwrap();
         if last_frame.as_ref().is_some_and(|frame| frame.slot == slot) {
             *last_frame = None;
@@ -178,6 +222,8 @@ impl PresenterBridge {
             CachedHandle {
                 fds,
                 ints,
+                width: mode.width as u32,
+                height: mode.height as u32,
                 sent_generation: 0,
             },
         );
@@ -197,8 +243,6 @@ impl PresenterBridge {
     pub fn present_slot(
         &self,
         slot: i32,
-        width: u32,
-        height: u32,
         format: u32,
         dataspace: i32,
         acquire_fence: Option<OwnedFd>,
@@ -212,8 +256,6 @@ impl PresenterBridge {
         }
         let mut frame = LastFrame {
             slot,
-            width,
-            height,
             format,
             dataspace,
             acquire_fence,
@@ -236,8 +278,6 @@ fn present_slot_inner(
 ) -> (bool, Option<OwnedFd>) {
     let LastFrame {
         slot,
-        width,
-        height,
         format,
         dataspace,
         ..
@@ -295,8 +335,8 @@ fn present_slot_inner(
         magic: PACKET_MAGIC,
         version: if fenced { 2 } else { PACKET_VERSION },
         slot,
-        width,
-        height,
+        width: cached.width,
+        height: cached.height,
         format,
         dataspace,
         num_fds: num_fds as u32,
@@ -525,7 +565,7 @@ fn control_loop(
     generation: Arc<AtomicU64>,
     slots: Arc<Mutex<BTreeMap<i32, CachedHandle>>>,
     last_frame: Arc<Mutex<Option<LastFrame>>>,
-    period: Arc<AtomicI32>,
+    display_modes: Arc<Mutex<DisplayModes>>,
     releases: Arc<Mutex<Option<release::Tracker>>>,
 ) {
     let mut waiting: BTreeMap<(u64, i32), OwnedFd> = BTreeMap::new();
@@ -602,8 +642,8 @@ fn control_loop(
         if !fds.is_empty() {
             continue;
         }
-        if let Some(period_ns) = display_period(packet) {
-            period.store(period_ns, Ordering::Relaxed);
+        if let Some(mode) = parse_display_mode(packet) {
+            display_modes.lock().unwrap().update(mode);
             continue;
         }
         let mut last = last_frame.lock().unwrap();
@@ -679,24 +719,28 @@ fn finish_release(releases: &Mutex<Option<release::Tracker>>, seq: u64, slot: i3
     }
 }
 
-fn display_period(packet: &[u8]) -> Option<i32> {
+fn parse_display_mode(packet: &[u8]) -> Option<DisplayMode> {
     let [magic, version, width, height, refresh] = packet.as_chunks::<4>().0 else {
         return None;
     };
     if packet.len() != 20 {
         return None;
     }
+    let width = i32::from_le_bytes(*width);
+    let height = i32::from_le_bytes(*height);
     if u32::from_le_bytes(*magic) != DISPLAY_MAGIC
         || u32::from_le_bytes(*version) != PACKET_VERSION
-        || u32::from_le_bytes(*width) == 0
-        || u32::from_le_bytes(*height) == 0
+        || !(1..=4096).contains(&width)
+        || !(1..=4096).contains(&height)
     {
         return None;
     }
     let refresh = u32::from_le_bytes(*refresh);
-    (30_000..=240_000)
-        .contains(&refresh)
-        .then(|| (1_000_000_000_000u64 / u64::from(refresh)) as i32)
+    (30_000..=240_000).contains(&refresh).then(|| DisplayMode {
+        width,
+        height,
+        period_ns: ((1_000_000_000_000u64 + u64::from(refresh) / 2) / u64::from(refresh)) as i32,
+    })
 }
 
 #[cfg(test)]
@@ -708,9 +752,39 @@ mod tests {
         let mut packet = [DISPLAY_MAGIC, 1, 1080, 2400, 119_880]
             .map(u32::to_le_bytes)
             .concat();
-        assert_eq!(display_period(&packet), Some(8_341_675));
-        assert_eq!(display_period(&packet[..19]), None);
+        assert_eq!(
+            parse_display_mode(&packet),
+            Some(DisplayMode {
+                width: 1080,
+                height: 2400,
+                period_ns: 8_341_675,
+            })
+        );
+        assert_eq!(parse_display_mode(&packet[..19]), None);
         packet[16..].copy_from_slice(&0u32.to_le_bytes());
-        assert_eq!(display_period(&packet), None);
+        assert_eq!(parse_display_mode(&packet), None);
+    }
+
+    #[test]
+    fn display_change_wakes_listener_without_blocking_or_repeating_configs() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let mut modes = DisplayModes {
+            config_id: 0,
+            active: DisplayMode::default(),
+            listeners: vec![sender],
+        };
+        modes.update(DisplayMode::default());
+        assert!(receiver.try_recv().is_err());
+        let mut mode = DisplayMode {
+            width: 1600,
+            height: 2560,
+            period_ns: 8_333_333,
+        };
+        modes.update(mode);
+        mode.period_ns = 16_666_667;
+        modes.update(mode);
+        assert_eq!(receiver.try_recv(), Ok(()));
+        assert_eq!(modes.config_id, 2);
+        assert_eq!(modes.active, mode);
     }
 }

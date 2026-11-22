@@ -13,7 +13,7 @@ pub mod native;
 pub mod runtime;
 mod symbols;
 
-const VERSION: u32 = 86;
+const VERSION: u32 = 89;
 
 const HOST_MLS_ATTRIBUTES: &[&str] = &[
     "mlstrustedsubject",
@@ -1476,6 +1476,31 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
                 );
                 plan.rules.insert(rule);
             }
+            // Buffer release/present sync_file FDs from hal_graphics_composer_default are passed to apps via SurfaceFlinger.
+            // Apps carry per-user MCS categories (e.g. s0:c512,c768), so the composer domain must be mlstrustedobject
+            // to satisfy Host mlsconstrain on fd { use }.
+            if let Some(composer) = plan.types.get("hal_graphics_composer_default") {
+                let mls_rule = format!("typeattribute {composer} mlstrustedobject");
+                if plan.rules.insert(mls_rule.clone()) {
+                    native::record(
+                        &mut native_rules,
+                        mls_rule,
+                        5,
+                        0,
+                        &[composer, "mlstrustedobject"],
+                    );
+                }
+                let rule = format!("allow {appdomain} {composer} fd {{ use }}");
+                if plan.rules.insert(rule.clone()) {
+                    native::record(
+                        &mut native_rules,
+                        rule,
+                        1,
+                        1,
+                        &[appdomain, composer, "fd", "use"],
+                    );
+                }
+            }
         }
     }
     if active_attributes.contains("netdomain") {
@@ -2820,6 +2845,24 @@ mod tests {
             plan.unmapped_constraint_attributes,
             BTreeSet::from(["custom_mls_attr".to_owned()])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn appdomain_can_use_hal_graphics_composer_default_fds() -> io::Result<()> {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "system/etc/selinux/plat_sepolicy.cil".into(),
+            "(type platform_app) (type hal_graphics_composer_default) (type binder_device) (typeattribute appdomain) (typeattributeset appdomain (platform_app)) (allow appdomain binder_device (chr_file (read)))".into(),
+        );
+        let plan = generate("p0004", &files)?;
+        let expected_mls = "typeattribute ssal_p0004_hal_graphics_composer_default mlstrustedobject";
+        let expected_av =
+            "allow ssal_p0004_appdomain ssal_p0004_hal_graphics_composer_default fd { use }";
+        assert!(plan.rules.contains(expected_mls));
+        assert!(plan.native_rules.contains_key(expected_mls));
+        assert!(plan.rules.contains(expected_av));
+        assert!(plan.native_rules.contains_key(expected_av));
         Ok(())
     }
 }

@@ -324,7 +324,12 @@ pub(in crate::guest) fn apply_virtual_composer_access(
         (sf, "r", composer, "binder", &["call", "transfer"]),
         (sf, "r", comp_svc, "service_manager", &["find"]),
     ];
-    for (src, _src_role, dst, class, perms) in rules {
+    // The Composer's present fence can reach a platform app through SurfaceFlinger.
+    let platform_fence_access = plan
+        .types
+        .get("platform_app")
+        .map(|app| (app.as_str(), "r", composer.as_str(), "fd", &["use"][..]));
+    for (src, _src_role, dst, class, perms) in rules.into_iter().chain(platform_fence_access) {
         let src_ctx = format!("u:r:{src}:s0");
         let dst_role = if matches!(class, "binder" | "fd" | "fifo_file" | "unix_stream_socket")
             && (dst == "ksu" || dst == "untrusted_app" || dst == sf || dst == sm || dst == composer || dst == alloc)

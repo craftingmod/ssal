@@ -51,16 +51,14 @@ use ssal_binder_service::Result;
 use std::collections::BTreeMap;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Condvar, Mutex,
+    atomic::{AtomicU64, Ordering},
+    mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender},
+    Arc, Mutex,
 };
 use std::time::Duration;
 
 const HAL_SERVICE: &str = "android.hardware.graphics.composer3.IComposer/default";
 const DISPLAY_ID: i64 = 0;
-const CONFIG_ID: i32 = 0;
-const WIDTH: i32 = 1080;
-const HEIGHT: i32 = 1920;
 const DPI_MILLIS: i32 = 320_000; // 320 dpi * 1000
 
 fn monotonic_ns() -> i64 {
@@ -76,6 +74,15 @@ fn monotonic_ns() -> i64 {
         .saturating_add(ts.tv_nsec)
 }
 
+fn advance_vsync_deadline(deadline_ns: i64, now_ns: i64, period_ns: i64) -> (i64, i64) {
+    let following_ns = deadline_ns.saturating_add(period_ns);
+    if following_ns > now_ns {
+        (deadline_ns, following_ns)
+    } else {
+        (now_ns, now_ns.saturating_add(period_ns))
+    }
+}
+
 fn service_error(code: i32) -> Status {
     Status::new_service_specific_error(code, None)
 }
@@ -83,7 +90,6 @@ fn service_error(code: i32) -> Status {
 struct VsyncState {
     enabled: bool,
     stopped: bool,
-    callback: Option<Strong<dyn IComposerCallback>>,
 }
 
 struct DisplayState {
@@ -92,6 +98,8 @@ struct DisplayState {
     power_mode: PowerMode,
     color_mode: ColorMode,
     client_target_slot_count: i32,
+    queried_mode: presenter::DisplayMode,
+    client_target_mode: presenter::DisplayMode,
     present_count: u64,
     current_slot: Option<i32>,
     current_dataspace: i32,
@@ -107,6 +115,8 @@ impl Default for DisplayState {
             power_mode: PowerMode::ON,
             color_mode: ColorMode::NATIVE,
             client_target_slot_count: 3,
+            queried_mode: presenter::DisplayMode::default(),
+            client_target_mode: presenter::DisplayMode::default(),
             present_count: 0,
             current_slot: None,
             current_dataspace: 0,
@@ -118,24 +128,23 @@ impl Default for DisplayState {
 
 struct VirtualComposerClient {
     state: Mutex<DisplayState>,
-    vsync: Arc<(Mutex<VsyncState>, Condvar)>,
-    vsync_thread_started: AtomicBool,
+    vsync: Arc<Mutex<VsyncState>>,
+    wake_vsync: SyncSender<()>,
+    vsync_events: Mutex<Option<Receiver<()>>>,
     presenter: Arc<presenter::PresenterBridge>,
 }
 
 impl VirtualComposerClient {
     fn new(presenter: Arc<presenter::PresenterBridge>) -> Self {
+        let (wake_vsync, events) = sync_channel(1);
         Self {
             state: Mutex::new(DisplayState::default()),
-            vsync: Arc::new((
-                Mutex::new(VsyncState {
-                    enabled: false,
-                    stopped: false,
-                    callback: None,
-                }),
-                Condvar::new(),
-            )),
-            vsync_thread_started: AtomicBool::new(false),
+            vsync: Arc::new(Mutex::new(VsyncState {
+                enabled: false,
+                stopped: false,
+            })),
+            wake_vsync,
+            vsync_events: Mutex::new(Some(events)),
             presenter,
         }
     }
@@ -147,30 +156,77 @@ impl VirtualComposerClient {
         Ok(())
     }
 
-    fn start_vsync_thread(&self) {
-        if self.vsync_thread_started.swap(true, Ordering::AcqRel) {
-            return;
-        }
+    fn start_vsync_thread(
+        &self,
+        events: Receiver<()>,
+        callback: Strong<dyn IComposerCallback>,
+        mut announced_config: i32,
+    ) {
         let vsync = Arc::clone(&self.vsync);
         let presenter = Arc::clone(&self.presenter);
-        std::thread::spawn(move || loop {
-            let cb = {
-                let (lock, cvar) = &*vsync;
-                let mut guard = lock.lock().unwrap();
-                while !guard.stopped && (!guard.enabled || guard.callback.is_none()) {
-                    guard = cvar.wait(guard).unwrap();
-                }
-                if guard.stopped {
+        std::thread::spawn(move || {
+            unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, 0, -16);
+            }
+            let mut next_vsync_ns = None;
+            let mut logged_first_vsync = false;
+            loop {
+                let (enabled, stopped) = {
+                    let state = vsync.lock().unwrap();
+                    (state.enabled, state.stopped)
+                };
+                if stopped {
                     return;
                 }
-                guard.callback.clone()
-            };
-            let period = presenter.vsync_period_ns();
-            std::thread::sleep(Duration::from_nanos(period as u64));
-            if let Some(cb) = cb {
-                let still_enabled = vsync.0.lock().unwrap().enabled;
-                if still_enabled {
-                    let _ = cb.r#onVsync(DISPLAY_ID, monotonic_ns(), period);
+                let (config, mode) = presenter.display_config();
+                if config != announced_config {
+                    announced_config = config;
+                    next_vsync_ns = None;
+                    println!("virtual_composer_host_mode config={config} {mode:?}");
+                    if let Err(err) = callback.r#onHotplug(DISPLAY_ID, true) {
+                        eprintln!(
+                            "virtual_composer_mode_hotplug_err config={config} error={err:?}"
+                        );
+                    }
+                }
+                if !enabled {
+                    next_vsync_ns = None;
+                    logged_first_vsync = false;
+                    if events.recv().is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                let period_ns = i64::from(mode.period_ns.max(1));
+                let now_ns = monotonic_ns();
+                let deadline_ns = *next_vsync_ns.get_or_insert(now_ns.saturating_add(period_ns));
+                let wait_ns = deadline_ns.saturating_sub(now_ns).max(0) as u64;
+                match events.recv_timeout(Duration::from_nanos(wait_ns)) {
+                    Ok(()) => continue,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+                let now_ns = monotonic_ns();
+                let (ts, next_ns) = advance_vsync_deadline(deadline_ns, now_ns, period_ns);
+                next_vsync_ns = Some(next_ns);
+                if vsync.lock().unwrap().enabled && presenter.display_config().0 == config {
+                    match callback.r#onVsync(DISPLAY_ID, ts, mode.period_ns) {
+                        Ok(()) => {
+                            if !logged_first_vsync {
+                                logged_first_vsync = true;
+                                println!(
+                                    "virtual_composer_on_vsync_sent display={} ts={} period_ns={}",
+                                    DISPLAY_ID, ts, mode.period_ns
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "virtual_composer_on_vsync_err display={} period_ns={} error={:?}",
+                                DISPLAY_ID, mode.period_ns, err
+                            );
+                        }
+                    }
                 }
             }
         });
@@ -179,12 +235,10 @@ impl VirtualComposerClient {
 
 impl Drop for VirtualComposerClient {
     fn drop(&mut self) {
-        let (lock, cvar) = &*self.vsync;
-        let mut guard = lock.lock().unwrap();
+        let mut guard = self.vsync.lock().unwrap();
         guard.stopped = true;
         guard.enabled = false;
-        guard.callback = None;
-        cvar.notify_all();
+        let _ = self.wake_vsync.try_send(());
     }
 }
 
@@ -257,8 +311,12 @@ impl IComposerClient for VirtualComposerClient {
                         .iter()
                         .filter_map(|pfd| presenter::dup_fd(pfd.as_raw_fd()))
                         .collect();
-                    self.presenter
-                        .cache_handle(slot, fds, handle.r#ints.clone());
+                    self.presenter.cache_handle(
+                        slot,
+                        fds,
+                        handle.r#ints.clone(),
+                        state.client_target_mode,
+                    );
                 }
                 state.current_acquire_fence = client_target
                     .r#buffer
@@ -326,8 +384,6 @@ impl IComposerClient for VirtualComposerClient {
                 {
                     self.presenter.present_slot(
                         slot,
-                        WIDTH as u32,
-                        HEIGHT as u32,
                         1, // AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
                         state.current_dataspace,
                         fence,
@@ -356,7 +412,13 @@ impl IComposerClient for VirtualComposerClient {
 
     fn r#getActiveConfig(&self, display: i64) -> BinderResult<i32> {
         self.check_display(display)?;
-        Ok(CONFIG_ID)
+        let (config, mode) = self.presenter.display_config();
+        let mut state = self.state.lock().unwrap();
+        state.queried_mode = mode;
+        if state.current_slot.is_none() {
+            state.client_target_mode = mode;
+        }
+        Ok(config)
     }
 
     fn r#getColorModes(&self, display: i64) -> BinderResult<Vec<ColorMode>> {
@@ -380,13 +442,14 @@ impl IComposerClient for VirtualComposerClient {
         attribute: DisplayAttribute,
     ) -> BinderResult<i32> {
         self.check_display(display)?;
-        if config != CONFIG_ID {
+        let (active_config, mode) = self.presenter.display_config();
+        if config != active_config {
             return Err(service_error(EX_BAD_CONFIG));
         }
         match attribute {
-            DisplayAttribute::WIDTH => Ok(WIDTH),
-            DisplayAttribute::HEIGHT => Ok(HEIGHT),
-            DisplayAttribute::VSYNC_PERIOD => Ok(self.presenter.vsync_period_ns()),
+            DisplayAttribute::WIDTH => Ok(mode.width),
+            DisplayAttribute::HEIGHT => Ok(mode.height),
+            DisplayAttribute::VSYNC_PERIOD => Ok(mode.period_ns),
             DisplayAttribute::DPI_X => Ok(DPI_MILLIS),
             DisplayAttribute::DPI_Y => Ok(DPI_MILLIS),
             DisplayAttribute::CONFIG_GROUP => Ok(0),
@@ -401,7 +464,7 @@ impl IComposerClient for VirtualComposerClient {
 
     fn r#getDisplayConfigs(&self, display: i64) -> BinderResult<Vec<i32>> {
         self.check_display(display)?;
-        Ok(vec![CONFIG_ID])
+        Ok(vec![self.presenter.display_config().0])
     }
 
     fn r#getDisplayConnectionType(&self, display: i64) -> BinderResult<DisplayConnectionType> {
@@ -421,7 +484,7 @@ impl IComposerClient for VirtualComposerClient {
 
     fn r#getDisplayVsyncPeriod(&self, display: i64) -> BinderResult<i32> {
         self.check_display(display)?;
-        Ok(self.presenter.vsync_period_ns())
+        Ok(self.presenter.display_config().1.period_ns)
     }
 
     fn r#getDisplayedContentSample(
@@ -496,24 +559,25 @@ impl IComposerClient for VirtualComposerClient {
     }
 
     fn r#registerCallback(&self, callback: &Strong<dyn IComposerCallback>) -> BinderResult<()> {
-        {
-            let (lock, cvar) = &*self.vsync;
-            let mut guard = lock.lock().unwrap();
-            guard.callback = Some(callback.clone());
-            cvar.notify_all();
+        let mut events = self.vsync_events.lock().unwrap();
+        if events.is_none() {
+            return Ok(());
         }
-        self.start_vsync_thread();
+        let (config, _) = self.presenter.display_config();
         println!(
             "virtual_composer_hotplug display={} connected=true",
             DISPLAY_ID
         );
         callback.r#onHotplug(DISPLAY_ID, true)?;
+        self.presenter
+            .subscribe_display_changes(self.wake_vsync.clone());
+        self.start_vsync_thread(events.take().unwrap(), callback.clone(), config);
         Ok(())
     }
 
     fn r#setActiveConfig(&self, display: i64, config: i32) -> BinderResult<()> {
         self.check_display(display)?;
-        if config != CONFIG_ID {
+        if config != self.presenter.display_config().0 {
             return Err(service_error(EX_BAD_CONFIG));
         }
         Ok(())
@@ -526,7 +590,7 @@ impl IComposerClient for VirtualComposerClient {
         _constraints: &VsyncPeriodChangeConstraints,
     ) -> BinderResult<VsyncPeriodChangeTimeline> {
         self.check_display(display)?;
-        if config != CONFIG_ID {
+        if config != self.presenter.display_config().0 {
             return Err(service_error(EX_BAD_CONFIG));
         }
         Ok(VsyncPeriodChangeTimeline {
@@ -538,7 +602,7 @@ impl IComposerClient for VirtualComposerClient {
 
     fn r#setBootDisplayConfig(&self, display: i64, config: i32) -> BinderResult<()> {
         self.check_display(display)?;
-        if config != CONFIG_ID {
+        if config != self.presenter.display_config().0 {
             return Err(service_error(EX_BAD_CONFIG));
         }
         Ok(())
@@ -551,7 +615,7 @@ impl IComposerClient for VirtualComposerClient {
 
     fn r#getPreferredBootDisplayConfig(&self, display: i64) -> BinderResult<i32> {
         self.check_display(display)?;
-        Ok(CONFIG_ID)
+        Ok(self.presenter.display_config().0)
     }
 
     fn r#setAutoLowLatencyMode(&self, display: i64, _on: bool) -> BinderResult<()> {
@@ -561,7 +625,11 @@ impl IComposerClient for VirtualComposerClient {
 
     fn r#setClientTargetSlotCount(&self, display: i64, count: i32) -> BinderResult<()> {
         self.check_display(display)?;
-        self.state.lock().unwrap().client_target_slot_count = count;
+        let mut state = self.state.lock().unwrap();
+        state.client_target_slot_count = count;
+        // SurfaceFlinger reserves slots again when it recreates the framebuffer queue.
+        state.client_target_mode = state.queried_mode;
+        state.current_slot = None;
         Ok(())
     }
 
@@ -618,10 +686,20 @@ impl IComposerClient for VirtualComposerClient {
 
     fn r#setVsyncEnabled(&self, display: i64, enabled: bool) -> BinderResult<()> {
         self.check_display(display)?;
-        let (lock, cvar) = &*self.vsync;
-        let mut guard = lock.lock().unwrap();
-        guard.enabled = enabled;
-        cvar.notify_all();
+        let prev = {
+            let mut guard = self.vsync.lock().unwrap();
+            let prev = guard.enabled;
+            guard.enabled = enabled;
+            prev
+        };
+        if prev != enabled {
+            let period_ns = self.presenter.display_config().1.period_ns;
+            println!(
+                "virtual_composer_vsync display={} enabled={} period_ns={}",
+                display, enabled, period_ns
+            );
+        }
+        let _ = self.wake_vsync.try_send(());
         Ok(())
     }
 
@@ -701,4 +779,22 @@ fn main() -> Result<()> {
     });
     ssal_binder_service::register(HAL_SERVICE, service)?;
     ssal_binder_service::join()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::advance_vsync_deadline;
+
+    #[test]
+    fn vsync_deadline_preserves_target_timestamp_within_one_period_jitter() {
+        let period = 8_333_333;
+        let deadline = 1_000_000_000;
+        let (ts, next) = advance_vsync_deadline(deadline, deadline + 1_500_000, period);
+        assert_eq!(ts, deadline);
+        assert_eq!(next, deadline + period);
+
+        let (ts, next) = advance_vsync_deadline(deadline, deadline + period, period);
+        assert_eq!(ts, deadline + period);
+        assert_eq!(next, deadline + 2 * period);
+    }
 }
