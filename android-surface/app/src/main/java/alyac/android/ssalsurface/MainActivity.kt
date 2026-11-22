@@ -9,11 +9,13 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.FileObserver
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.os.Looper
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -26,12 +28,11 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import java.io.IOException
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var surfaceHolder: SurfaceHolder
-    private val frame = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply {
-        eraseColor(Color.BLACK)
-    }
+    private var frame: Bitmap? = null
     private val paint = Paint().apply { isFilterBitmap = false }
     private val bootBgColor = Color.rgb(0x14, 0x14, 0x16)
     private val bootTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -49,20 +50,35 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private val destination = Rect()
     private var resumed = false
     private var surfaceReady = false
-    private var surfaceWidth = 0
-    private var surfaceHeight = 0
     private var inbox: File? = null
-    private var presenterSocket: String? = null
     private var nativePresenter: NativePresenter? = null
     private var receiver: HandlerThread? = null
-    private var observer: FileObserver? = null
-    private var hasFrame = false
+    @Volatile private var observer: FileObserver? = null
+    @Volatile private var canvasReady = false
+    private var canvasWorker: Handler? = null
     private val touchIds = IntArray(10)
     private val touchXs = FloatArray(10)
     private val touchYs = FloatArray(10)
     private val touchPressures = FloatArray(10)
     private var activeTouch = false
     private var lastTouchDownTime = 0L
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (display?.displayId == displayId) reportDisplay()
+        }
+    }
+
+    private fun reportDisplay() {
+        val mode = display?.mode ?: return
+        nativePresenter?.setDisplayInfo(
+            mode.physicalWidth,
+            mode.physicalHeight,
+            (mode.refreshRate * 1000).roundToInt(),
+        )
+    }
+
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -100,13 +116,20 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             session != null && session.matches(Regex("[0-9a-f]{32}"))
         ) {
             inbox = File(cacheDir, "ssal-frame-$session")
-            hasFrame = false
         } else {
             val socketExtra = intent.getStringExtra("presenter_socket")
             if (socketExtra != "none") {
-                presenterSocket = socketExtra?.takeIf { it.isNotEmpty() }
+                val address = socketExtra?.takeIf { it.isNotEmpty() }
                     ?: File(cacheDir, "ssal-presenter.sock").absolutePath
+                nativePresenter = NativePresenter(address)
+                getSystemService(DisplayManager::class.java)
+                    .registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
             }
+        }
+        if (nativePresenter == null) {
+            val thread = HandlerThread("SsalFrameReceiver").also { it.start() }
+            receiver = thread
+            canvasWorker = Handler(thread.looper)
         }
     }
 
@@ -130,31 +153,17 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         resumed = true
         hideSystemBars()
         inbox?.let(::watchFrames)
-        presenterSocket?.let { addr ->
-            if (nativePresenter == null) {
-                nativePresenter = NativePresenter(addr)
-                if (surfaceReady && surfaceHolder.surface.isValid) {
-                    nativePresenter?.setSurface(surfaceHolder.surface, surfaceWidth, surfaceHeight)
-                }
-            }
-            nativePresenter?.sendKey(KeyEvent.KEYCODE_WAKEUP, SystemClock.uptimeMillis())
-        }
-        present()
+        reportDisplay()
+        nativePresenter?.sendKey(KeyEvent.KEYCODE_WAKEUP, SystemClock.uptimeMillis())
+        updateCanvas()
     }
 
     override fun onPause() {
         cancelActiveTouch()
         resumed = false
-        val closing = nativePresenter
-        nativePresenter = null
-        closing?.let { presenter ->
-            presenter.setSurface(null, 0, 0)
-            Thread { presenter.close() }.start()
-        }
+        canvasReady = false
         observer?.stopWatching()
         observer = null
-        receiver?.quitSafely()
-        receiver = null
         Log.i("SsalPresenter", "Activity paused")
         super.onPause()
     }
@@ -162,8 +171,19 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onDestroy() {
         unregisterReceiver(screenReceiver)
         surfaceHolder.removeCallback(this)
-        frame.recycle()
-        Log.i("SsalPresenter", "Activity destroyed, callback removed and bitmap recycled")
+        val closing = nativePresenter
+        nativePresenter = null
+        if (closing != null) {
+            getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
+            if (surfaceReady) closing.setSurface(null, 0, 0)
+            Thread { closing.close() }.start()
+        }
+        canvasReady = false
+        canvasWorker?.post {
+            frame?.recycle()
+            frame = null
+        }
+        receiver?.quitSafely()
         super.onDestroy()
     }
 
@@ -172,29 +192,25 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        surfaceWidth = width
-        surfaceHeight = height
         surfaceReady = width > 0 && height > 0
         Log.i("SsalPresenter", "Surface changed: ${width}x${height}")
         if (surfaceReady) {
+            reportDisplay()
             nativePresenter?.setSurface(holder.surface, width, height)
         }
-        present()
+        updateCanvas()
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         cancelActiveTouch()
         surfaceReady = false
-        surfaceWidth = 0
-        surfaceHeight = 0
+        canvasReady = false
         nativePresenter?.setSurface(null, 0, 0)
         Log.i("SsalPresenter", "Surface destroyed")
     }
 
     private fun watchFrames(file: File) {
-        val thread = HandlerThread("SsalFrameReceiver").also { it.start() }
-        receiver = thread
-        val worker = Handler(thread.looper)
+        val worker = canvasWorker ?: return
         val watcher = object : FileObserver(cacheDir, MOVED_TO) {
             override fun onEvent(event: Int, path: String?) {
                 if (path == file.name) worker.post(::readFrame)
@@ -214,14 +230,14 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     Log.w("SsalPresenter", "Rejected SSAL frame, size=${record.size}")
                     return
                 }
-                runOnUiThread {
-                    if (observer !== this) return@runOnUiThread
-                    frame.setPixels(pixels, 0, 4, 0, 0, 4, 4)
-                    hasFrame = true
-                    val red = pixels.count { it == Color.RED }
-                    Log.i("SsalPresenter", "Received SSAL 72 bytes, 4x4 RGBA8 stride=16 RED=$red/16")
-                    present()
+                if (observer !== this) return
+                val bitmap = frame ?: Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).also {
+                    frame = it
                 }
+                bitmap.setPixels(pixels, 0, 4, 0, 0, 4, 4)
+                val red = pixels.count { it == Color.RED }
+                Log.i("SsalPresenter", "Received SSAL 72 bytes, 4x4 RGBA8 stride=16 RED=$red/16")
+                present()
             }
         }
         observer = watcher
@@ -229,14 +245,20 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         worker.post(watcher::readFrame)
     }
 
+    private fun updateCanvas() {
+        val worker = canvasWorker ?: return
+        canvasReady = resumed && surfaceReady
+        if (canvasReady) worker.post(::present)
+    }
+
     private fun present() {
-        if (nativePresenter != null) return
-        if (!resumed || !surfaceReady || !surfaceHolder.surface.isValid) return
+        if (!canvasReady) return
         val canvas = surfaceHolder.lockCanvas() ?: return
         try {
             destination.set(0, 0, canvas.width, canvas.height)
-            if (hasFrame) {
-                canvas.drawBitmap(frame, null, destination, paint)
+            val bitmap = frame
+            if (bitmap != null) {
+                canvas.drawBitmap(bitmap, null, destination, paint)
             } else {
                 canvas.drawColor(bootBgColor)
                 val cx = canvas.width / 2f
@@ -247,7 +269,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         } finally {
             surfaceHolder.unlockCanvasAndPost(canvas)
         }
-        if (hasFrame) {
+        if (frame != null) {
             val source = if (inbox == null) "local" else "bridge"
             Log.i("SsalPresenter", "Posted $source 4x4 frame")
         }

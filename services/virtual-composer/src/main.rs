@@ -6,8 +6,8 @@ mod presenter;
 use android::hardware::common::NativeHandle::NativeHandle;
 use android::hardware::graphics::common::{
     Dataspace::Dataspace, DisplayDecorationSupport::DisplayDecorationSupport, Hdr::Hdr,
-    HdrConversionCapability::HdrConversionCapability,
-    HdrConversionStrategy::HdrConversionStrategy, PixelFormat::PixelFormat, Transform::Transform,
+    HdrConversionCapability::HdrConversionCapability, HdrConversionStrategy::HdrConversionStrategy,
+    PixelFormat::PixelFormat, Transform::Transform,
 };
 use android::hardware::graphics::composer3::{
     Capability::Capability,
@@ -36,7 +36,6 @@ use android::hardware::graphics::composer3::{
     OverlayProperties::OverlayProperties,
     PerFrameMetadataKey::PerFrameMetadataKey,
     PowerMode::PowerMode,
-    PresentFence::PresentFence,
     PresentOrValidate::{PresentOrValidate, Result::Result as PresentOrValidateResult},
     ReadbackBufferAttributes::ReadbackBufferAttributes,
     ReleaseFences::ReleaseFences,
@@ -60,7 +59,6 @@ const DISPLAY_ID: i64 = 0;
 const CONFIG_ID: i32 = 0;
 const WIDTH: i32 = 1080;
 const HEIGHT: i32 = 1920;
-const VSYNC_PERIOD_NS: i32 = 16_666_667; // 60 Hz
 const DPI_MILLIS: i32 = 320_000; // 320 dpi * 1000
 
 fn monotonic_ns() -> i64 {
@@ -74,24 +72,6 @@ fn monotonic_ns() -> i64 {
     ts.tv_sec
         .saturating_mul(1_000_000_000)
         .saturating_add(ts.tv_nsec)
-}
-
-fn wait_sync_fence(fence: &Option<ParcelFileDescriptor>) {
-    let Some(pfd) = fence else {
-        return;
-    };
-    let fd = pfd.as_raw_fd();
-    if fd < 0 {
-        return;
-    }
-    let mut pfd_poll = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    unsafe {
-        libc::poll(&mut pfd_poll, 1, 1000);
-    }
 }
 
 fn service_error(code: i32) -> Status {
@@ -168,26 +148,25 @@ impl VirtualComposerClient {
             return;
         }
         let vsync = Arc::clone(&self.vsync);
-        std::thread::spawn(move || {
-            let period = Duration::from_nanos(VSYNC_PERIOD_NS as u64);
-            loop {
-                let cb = {
-                    let (lock, cvar) = &*vsync;
-                    let mut guard = lock.lock().unwrap();
-                    while !guard.stopped && (!guard.enabled || guard.callback.is_none()) {
-                        guard = cvar.wait(guard).unwrap();
-                    }
-                    if guard.stopped {
-                        return;
-                    }
-                    guard.callback.clone()
-                };
-                std::thread::sleep(period);
-                if let Some(cb) = cb {
-                    let still_enabled = vsync.0.lock().unwrap().enabled;
-                    if still_enabled {
-                        let _ = cb.r#onVsync(DISPLAY_ID, monotonic_ns(), VSYNC_PERIOD_NS);
-                    }
+        let presenter = Arc::clone(&self.presenter);
+        std::thread::spawn(move || loop {
+            let cb = {
+                let (lock, cvar) = &*vsync;
+                let mut guard = lock.lock().unwrap();
+                while !guard.stopped && (!guard.enabled || guard.callback.is_none()) {
+                    guard = cvar.wait(guard).unwrap();
+                }
+                if guard.stopped {
+                    return;
+                }
+                guard.callback.clone()
+            };
+            let period = presenter.vsync_period_ns();
+            std::thread::sleep(Duration::from_nanos(period as u64));
+            if let Some(cb) = cb {
+                let still_enabled = vsync.0.lock().unwrap().enabled;
+                if still_enabled {
+                    let _ = cb.r#onVsync(DISPLAY_ID, monotonic_ns(), period);
                 }
             }
         });
@@ -282,8 +261,9 @@ impl IComposerClient for VirtualComposerClient {
                     .r#fence
                     .as_ref()
                     .and_then(|pfd| presenter::dup_fd(pfd.as_raw_fd()));
-                if !self.presenter.has_peer() {
-                    wait_sync_fence(&client_target.r#buffer.r#fence);
+                if client_target.r#buffer.r#fence.is_some() && state.current_acquire_fence.is_none()
+                {
+                    state.current_slot = None;
                 }
             }
 
@@ -324,8 +304,14 @@ impl IComposerClient for VirtualComposerClient {
             if cmd.r#presentDisplay {
                 state.present_count += 1;
                 let count = state.present_count;
-                let fence = state.current_acquire_fence.take();
-                let presented = if let Some(slot) = state.current_slot {
+                let fence = state
+                    .current_acquire_fence
+                    .as_ref()
+                    .map(|fd| presenter::dup_fd(fd.as_raw_fd()));
+                let slot_and_fence = state
+                    .current_slot
+                    .zip(fence.map_or(Some(None), |fd| fd.map(Some)));
+                let presented = if let Some((slot, fence)) = slot_and_fence {
                     self.presenter.present_slot(
                         slot,
                         WIDTH as u32,
@@ -388,7 +374,7 @@ impl IComposerClient for VirtualComposerClient {
         match attribute {
             DisplayAttribute::WIDTH => Ok(WIDTH),
             DisplayAttribute::HEIGHT => Ok(HEIGHT),
-            DisplayAttribute::VSYNC_PERIOD => Ok(VSYNC_PERIOD_NS),
+            DisplayAttribute::VSYNC_PERIOD => Ok(self.presenter.vsync_period_ns()),
             DisplayAttribute::DPI_X => Ok(DPI_MILLIS),
             DisplayAttribute::DPI_Y => Ok(DPI_MILLIS),
             DisplayAttribute::CONFIG_GROUP => Ok(0),
@@ -423,7 +409,7 @@ impl IComposerClient for VirtualComposerClient {
 
     fn r#getDisplayVsyncPeriod(&self, display: i64) -> BinderResult<i32> {
         self.check_display(display)?;
-        Ok(VSYNC_PERIOD_NS)
+        Ok(self.presenter.vsync_period_ns())
     }
 
     fn r#getDisplayedContentSample(
@@ -471,10 +457,7 @@ impl IComposerClient for VirtualComposerClient {
         Err(service_error(EX_UNSUPPORTED))
     }
 
-    fn r#getReadbackBufferFence(
-        &self,
-        display: i64,
-    ) -> BinderResult<Option<ParcelFileDescriptor>> {
+    fn r#getReadbackBufferFence(&self, display: i64) -> BinderResult<Option<ParcelFileDescriptor>> {
         self.check_display(display)?;
         Err(service_error(EX_UNSUPPORTED))
     }
@@ -508,7 +491,10 @@ impl IComposerClient for VirtualComposerClient {
             cvar.notify_all();
         }
         self.start_vsync_thread();
-        println!("virtual_composer_hotplug display={} connected=true", DISPLAY_ID);
+        println!(
+            "virtual_composer_hotplug display={} connected=true",
+            DISPLAY_ID
+        );
         callback.r#onHotplug(DISPLAY_ID, true)?;
         Ok(())
     }
@@ -690,7 +676,10 @@ fn main() -> Result<()> {
             ssal_binder_service::init_with_hwbinder(device.parse()?, hw, context)?;
         }
         _ => {
-            return Err("usage: ssal-virtual-composer serve <binder_rdev> [hwbinder_rdev|none] <context>".into());
+            return Err(
+                "usage: ssal-virtual-composer serve <binder_rdev> [hwbinder_rdev|none] <context>"
+                    .into(),
+            );
         }
     }
     let presenter = Arc::new(presenter::PresenterBridge::start_from_env());

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicI32, AtomicU64, Ordering},
     Arc, Mutex,
 };
 
@@ -10,6 +10,8 @@ const PACKET_MAGIC: u32 = 0x5353_414C; // 'SSAL'
 const PACKET_VERSION: u32 = 1;
 const DEFAULT_SOCKET: &str = "@ssal-virtual-composer-presenter";
 const MAX_SCM_FDS: usize = 32;
+pub const DEFAULT_VSYNC_PERIOD_NS: i32 = 16_666_667;
+const DISPLAY_MAGIC: u32 = 0x5344_4953; // 'SDIS'
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -37,13 +39,13 @@ struct PeerState {
     generation: u64,
 }
 
-#[derive(Clone, Copy)]
 struct LastFrame {
     slot: i32,
     width: u32,
     height: u32,
     format: u32,
     dataspace: i32,
+    acquire_fence: Option<OwnedFd>,
 }
 
 pub struct PresenterBridge {
@@ -51,6 +53,7 @@ pub struct PresenterBridge {
     generation: Arc<AtomicU64>,
     slots: Arc<Mutex<BTreeMap<i32, CachedHandle>>>,
     last_frame: Arc<Mutex<Option<LastFrame>>>,
+    vsync_period_ns: Arc<AtomicI32>,
 }
 
 pub fn dup_fd(raw: RawFd) -> Option<OwnedFd> {
@@ -74,6 +77,7 @@ impl PresenterBridge {
         let generation = Arc::new(AtomicU64::new(0));
         let slots = Arc::new(Mutex::new(BTreeMap::new()));
         let last_frame = Arc::new(Mutex::new(None));
+        let vsync_period_ns = Arc::new(AtomicI32::new(DEFAULT_VSYNC_PERIOD_NS));
 
         if let Ok(fd_str) = std::env::var("SSAL_PRESENTER_FD") {
             if let Ok(raw_fd) = fd_str.trim().parse::<RawFd>() {
@@ -102,8 +106,16 @@ impl PresenterBridge {
                         let gen_clone = Arc::clone(&generation);
                         let slots_clone = Arc::clone(&slots);
                         let last_clone = Arc::clone(&last_frame);
+                        let period = Arc::clone(&vsync_period_ns);
                         std::thread::spawn(move || {
-                            resync_loop(rx_fd, peer_clone, gen_clone, slots_clone, last_clone)
+                            control_loop(
+                                rx_fd,
+                                peer_clone,
+                                gen_clone,
+                                slots_clone,
+                                last_clone,
+                                period,
+                            )
                         });
                     }
                     return Self {
@@ -111,6 +123,7 @@ impl PresenterBridge {
                         generation,
                         slots,
                         last_frame,
+                        vsync_period_ns,
                     };
                 }
             }
@@ -128,14 +141,19 @@ impl PresenterBridge {
             generation,
             slots,
             last_frame,
+            vsync_period_ns,
         }
     }
 
-    pub fn has_peer(&self) -> bool {
-        self.peer.lock().unwrap().fd.is_some()
+    pub fn vsync_period_ns(&self) -> i32 {
+        self.vsync_period_ns.load(Ordering::Relaxed)
     }
 
     pub fn cache_handle(&self, slot: i32, fds: Vec<OwnedFd>, ints: Vec<i32>) {
+        let mut last_frame = self.last_frame.lock().unwrap();
+        if last_frame.as_ref().is_some_and(|frame| frame.slot == slot) {
+            *last_frame = None;
+        }
         self.slots.lock().unwrap().insert(
             slot,
             CachedHandle {
@@ -155,12 +173,14 @@ impl PresenterBridge {
         dataspace: i32,
         acquire_fence: Option<OwnedFd>,
     ) -> bool {
-        *self.last_frame.lock().unwrap() = Some(LastFrame {
+        let mut last_frame = self.last_frame.lock().unwrap();
+        *last_frame = Some(LastFrame {
             slot,
             width,
             height,
             format,
             dataspace,
+            acquire_fence,
         });
         present_slot_inner(
             &self.peer,
@@ -170,7 +190,9 @@ impl PresenterBridge {
             height,
             format,
             dataspace,
-            acquire_fence,
+            last_frame
+                .as_ref()
+                .and_then(|frame| frame.acquire_fence.as_ref()),
         )
     }
 }
@@ -183,7 +205,7 @@ fn present_slot_inner(
     height: u32,
     format: u32,
     dataspace: i32,
-    acquire_fence: Option<OwnedFd>,
+    acquire_fence: Option<&OwnedFd>,
 ) -> bool {
     let mut peer_guard = peer.lock().unwrap();
     let Some(peer_fd) = peer_guard.fd.as_ref() else {
@@ -229,7 +251,7 @@ fn present_slot_inner(
             fds_to_send.push(fd.as_raw_fd());
         }
     }
-    if let Some(ref fence) = acquire_fence {
+    if let Some(fence) = acquire_fence {
         fds_to_send.push(fence.as_raw_fd());
     }
 
@@ -299,14 +321,17 @@ fn send_packet(
 
     let sent = unsafe { libc::sendmsg(sock_fd, &msg, libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT) };
     if sent < 0 {
-        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO))
+        Err(std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO))
     } else {
         Ok(())
     }
 }
 
 fn bind_unix_seqpacket(addr: &str) -> Option<OwnedFd> {
-    let sock_fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
+    let sock_fd =
+        unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
     if sock_fd < 0 {
         eprintln!(
             "virtual_composer_presenter_socket_err={}",
@@ -420,12 +445,13 @@ fn accept_loop(addr: &str, peer: Arc<Mutex<PeerState>>, generation: Arc<AtomicU6
     }
 }
 
-fn resync_loop(
+fn control_loop(
     rx_fd: OwnedFd,
     peer: Arc<Mutex<PeerState>>,
     generation: Arc<AtomicU64>,
     slots: Arc<Mutex<BTreeMap<i32, CachedHandle>>>,
     last_frame: Arc<Mutex<Option<LastFrame>>>,
+    period: Arc<AtomicI32>,
 ) {
     let mut buf = [0u8; 64];
     loop {
@@ -447,17 +473,70 @@ fn resync_loop(
         if n == 0 {
             break;
         }
+        let packet = &buf[..n as usize];
+        if let Some(period_ns) = display_period(packet) {
+            period.store(period_ns, Ordering::Relaxed);
+            continue;
+        }
+        if packet != b"R" {
+            continue;
+        }
+        let last = last_frame.lock().unwrap();
         let new_gen = generation.fetch_add(1, Ordering::AcqRel) + 1;
         {
             let mut guard = peer.lock().unwrap();
             guard.generation = new_gen;
         }
-        let last = *last_frame.lock().unwrap();
-        let resent = if let Some(f) = last {
-            present_slot_inner(&peer, &slots, f.slot, f.width, f.height, f.format, f.dataspace, None)
+        let resent = if let Some(f) = last.as_ref() {
+            present_slot_inner(
+                &peer,
+                &slots,
+                f.slot,
+                f.width,
+                f.height,
+                f.format,
+                f.dataspace,
+                f.acquire_fence.as_ref(),
+            )
         } else {
             false
         };
         println!("virtual_composer_presenter_resync gen={new_gen} resent={resent}");
+    }
+}
+
+fn display_period(packet: &[u8]) -> Option<i32> {
+    let [magic, version, width, height, refresh] = packet.as_chunks::<4>().0 else {
+        return None;
+    };
+    if packet.len() != 20 {
+        return None;
+    }
+    if u32::from_le_bytes(*magic) != DISPLAY_MAGIC
+        || u32::from_le_bytes(*version) != PACKET_VERSION
+        || u32::from_le_bytes(*width) == 0
+        || u32::from_le_bytes(*height) == 0
+    {
+        return None;
+    }
+    let refresh = u32::from_le_bytes(*refresh);
+    (30_000..=240_000)
+        .contains(&refresh)
+        .then(|| (1_000_000_000_000u64 / u64::from(refresh)) as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_info_reports_fractional_refresh_and_rejects_bad_packets() {
+        let mut packet = [DISPLAY_MAGIC, 1, 1080, 2400, 119_880]
+            .map(u32::to_le_bytes)
+            .concat();
+        assert_eq!(display_period(&packet), Some(8_341_675));
+        assert_eq!(display_period(&packet[..19]), None);
+        packet[16..].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(display_period(&packet), None);
     }
 }

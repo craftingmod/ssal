@@ -12,3 +12,9 @@ u:r:ssal_guest_ss:s0 도메인에 props write SELinux 권한 추가
 ### Reboot ssald
 
 root shell에서 restart.sh call 구조 구현하기
+
+### Code cleanup
+
+3천줄~4천줄 모여있는 코드들 분리하기
+
+언젠가..

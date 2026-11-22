@@ -12,6 +12,8 @@ const MAX_PAYLOAD_BYTES: usize = 4096;
 const TOUCH_MAGIC_LE: [u8; 4] = 0x53544348u32.to_le_bytes();
 const KEY_MAGIC_LE: [u8; 4] = 0x534B4559u32.to_le_bytes();
 const INPUT_HEADER_BYTES: usize = 32;
+const DISPLAY_MAGIC_LE: [u8; 4] = 0x5344_4953u32.to_le_bytes();
+const PRESENTER_HEADER_BYTES: usize = 40;
 const MAX_TOUCH_PACKET_BYTES: usize = 512;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -62,7 +64,10 @@ pub(crate) fn parse_packages_list(contents: &str, package_name: &str) -> Option<
             .filter(|dir| dir.starts_with('/'))
             .map(str::to_owned)
             .unwrap_or_else(|| format!("/data/user/0/{package_name}"));
-        let socket_path = format!("{}/cache/ssal-presenter.sock", data_dir.trim_end_matches('/'));
+        let socket_path = format!(
+            "{}/cache/ssal-presenter.sock",
+            data_dir.trim_end_matches('/')
+        );
         return Some(AllowedApp {
             package_name: package_name.to_owned(),
             uid,
@@ -119,12 +124,31 @@ pub(crate) fn allow_package(
     ))
 }
 
-pub(crate) fn set_composer_fd(relay: &RelayHandle, fd: OwnedFd) {
-    let arc_fd = Arc::new(fd);
-    *relay.composer_fd.lock().unwrap() = Some(Arc::clone(&arc_fd));
-    if relay.app_fd.lock().unwrap().is_some() {
-        send_resync(&arc_fd);
+fn reset_app(app: &mut Option<Arc<OwnedFd>>) {
+    if let Some(fd) = app.take() {
+        unsafe { libc::shutdown(fd.as_raw_fd(), libc::SHUT_RDWR) };
     }
+}
+
+fn composer_disconnected(relay: &RelayHandle, fd: &Arc<OwnedFd>) {
+    let mut composer = relay.composer_fd.lock().unwrap();
+    if composer
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, fd))
+    {
+        *composer = None;
+        reset_app(&mut relay.app_fd.lock().unwrap());
+    }
+}
+
+pub(crate) fn set_composer_fd(relay: &RelayHandle, fd: OwnedFd) {
+    let fd = Arc::new(fd);
+    let mut composer = relay.composer_fd.lock().unwrap();
+    let mut app = relay.app_fd.lock().unwrap();
+    if let Some(previous) = composer.replace(Arc::clone(&fd)) {
+        unsafe { libc::shutdown(previous.as_raw_fd(), libc::SHUT_RDWR) };
+    }
+    reset_app(&mut app);
 }
 
 pub(crate) fn set_input_fd(relay: &RelayHandle, fd: OwnedFd) {
@@ -325,8 +349,14 @@ fn send_packet(sock_fd: RawFd, data: &[u8], fds: &[RawFd]) -> bool {
 
     let sent = unsafe { libc::sendmsg(sock_fd, &msg, libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT) };
     if sent < 0 {
-        let err = io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
-        err == libc::EAGAIN || err == libc::EWOULDBLOCK
+        let err = io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO);
+        // Dropping a slot registration would strand future frames that only name its slot.
+        let registers_slot = data
+            .get(..PRESENTER_HEADER_BYTES)
+            .is_some_and(|header| header[28..36].iter().any(|&byte| byte != 0));
+        !registers_slot && (err == libc::EAGAIN || err == libc::EWOULDBLOCK)
     } else {
         true
     }
@@ -372,10 +402,7 @@ fn composer_pump_loop(relay: RelayHandle) {
             }
             if (pfd.revents & libc::POLLIN) == 0 {
                 if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0 {
-                    let mut guard = relay.composer_fd.lock().unwrap();
-                    if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &vc_fd)) {
-                        *guard = None;
-                    }
+                    composer_disconnected(&relay, &vc_fd);
                     eprintln!("ssald_presenter_relay_composer_disconnected");
                     break;
                 }
@@ -394,10 +421,7 @@ fn composer_pump_loop(relay: RelayHandle) {
 
             let n = unsafe { libc::recvmsg(vc_fd.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
             if n <= 0 {
-                let mut guard = relay.composer_fd.lock().unwrap();
-                if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &vc_fd)) {
-                    *guard = None;
-                }
+                composer_disconnected(&relay, &vc_fd);
                 eprintln!("ssald_presenter_relay_composer_disconnected");
                 break;
             }
@@ -428,13 +452,20 @@ fn composer_pump_loop(relay: RelayHandle) {
             }
 
             let raw_fds: Vec<RawFd> = received_fds.iter().map(AsRawFd::as_raw_fd).collect();
+            let composer = relay.composer_fd.lock().unwrap();
+            if composer
+                .as_ref()
+                .is_none_or(|current| !Arc::ptr_eq(current, &vc_fd))
+            {
+                break;
+            }
             let app_fd = relay.app_fd.lock().unwrap().clone();
             if let Some(ref app_fd) = app_fd {
                 let send_ok = send_packet(app_fd.as_raw_fd(), &payload[..n as usize], &raw_fds);
                 if !send_ok {
                     let mut guard = relay.app_fd.lock().unwrap();
                     if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, app_fd)) {
-                        *guard = None;
+                        reset_app(&mut guard);
                     }
                     eprintln!("ssald_presenter_relay_app_disconnected");
                 }
@@ -506,7 +537,9 @@ fn input_pump_loop(relay: RelayHandle) {
                 )
             };
             if n < 0 {
-                let err = io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
+                let err = io::Error::last_os_error()
+                    .raw_os_error()
+                    .unwrap_or(libc::EIO);
                 if err == libc::EAGAIN || err == libc::EWOULDBLOCK || err == libc::EINTR {
                     continue;
                 }
@@ -527,7 +560,14 @@ fn input_pump_loop(relay: RelayHandle) {
             }
 
             let len = n as usize;
-            if !valid_input_packet(&buf[..len]) {
+            let packet = &buf[..len];
+            if packet == b"R" || (len == 20 && packet.starts_with(&DISPLAY_MAGIC_LE)) {
+                if let Some(vc_fd) = relay.composer_fd.lock().unwrap().as_ref() {
+                    let _ = send_packet(vc_fd.as_raw_fd(), packet, &[]);
+                }
+                continue;
+            }
+            if !valid_input_packet(packet) {
                 continue;
             }
 
@@ -542,7 +582,9 @@ fn input_pump_loop(relay: RelayHandle) {
                     )
                 };
                 if sent < 0 {
-                    let err = io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
+                    let err = io::Error::last_os_error()
+                        .raw_os_error()
+                        .unwrap_or(libc::EIO);
                     if err != libc::EAGAIN && err != libc::EWOULDBLOCK {
                         let mut guard = relay.input_fd.lock().unwrap();
                         if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, in_fd)) {
