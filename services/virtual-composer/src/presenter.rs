@@ -6,6 +6,8 @@ use std::sync::{
     Arc, Mutex,
 };
 
+use crate::release;
+
 const PACKET_MAGIC: u32 = 0x5353_414C; // 'SSAL'
 const PACKET_VERSION: u32 = 1;
 const DEFAULT_SOCKET: &str = "@ssal-virtual-composer-presenter";
@@ -37,6 +39,15 @@ struct CachedHandle {
 struct PeerState {
     fd: Option<OwnedFd>,
     generation: u64,
+    mode: Mode,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Waiting,
+    Legacy,
+    Fenced,
+    Disabled,
 }
 
 struct LastFrame {
@@ -46,6 +57,7 @@ struct LastFrame {
     format: u32,
     dataspace: i32,
     acquire_fence: Option<OwnedFd>,
+    release_fence: Option<OwnedFd>,
 }
 
 pub struct PresenterBridge {
@@ -54,6 +66,7 @@ pub struct PresenterBridge {
     slots: Arc<Mutex<BTreeMap<i32, CachedHandle>>>,
     last_frame: Arc<Mutex<Option<LastFrame>>>,
     vsync_period_ns: Arc<AtomicI32>,
+    releases: Arc<Mutex<Option<release::Tracker>>>,
 }
 
 pub fn dup_fd(raw: RawFd) -> Option<OwnedFd> {
@@ -73,11 +86,13 @@ impl PresenterBridge {
         let peer = Arc::new(Mutex::new(PeerState {
             fd: None,
             generation: 0,
+            mode: Mode::Waiting,
         }));
         let generation = Arc::new(AtomicU64::new(0));
         let slots = Arc::new(Mutex::new(BTreeMap::new()));
         let last_frame = Arc::new(Mutex::new(None));
         let vsync_period_ns = Arc::new(AtomicI32::new(DEFAULT_VSYNC_PERIOD_NS));
+        let releases = Arc::new(Mutex::new(None));
 
         if let Ok(fd_str) = std::env::var("SSAL_PRESENTER_FD") {
             if let Ok(raw_fd) = fd_str.trim().parse::<RawFd>() {
@@ -107,6 +122,7 @@ impl PresenterBridge {
                         let slots_clone = Arc::clone(&slots);
                         let last_clone = Arc::clone(&last_frame);
                         let period = Arc::clone(&vsync_period_ns);
+                        let release_clone = Arc::clone(&releases);
                         std::thread::spawn(move || {
                             control_loop(
                                 rx_fd,
@@ -115,6 +131,7 @@ impl PresenterBridge {
                                 slots_clone,
                                 last_clone,
                                 period,
+                                release_clone,
                             )
                         });
                     }
@@ -124,6 +141,7 @@ impl PresenterBridge {
                         slots,
                         last_frame,
                         vsync_period_ns,
+                        releases,
                     };
                 }
             }
@@ -142,6 +160,7 @@ impl PresenterBridge {
             slots,
             last_frame,
             vsync_period_ns,
+            releases,
         }
     }
 
@@ -164,6 +183,17 @@ impl PresenterBridge {
         );
     }
 
+    pub fn retire_previous(&self, current_slot: Option<i32>) -> Option<OwnedFd> {
+        let mut last = self.last_frame.lock().unwrap();
+        if last
+            .as_ref()
+            .is_some_and(|previous| Some(previous.slot) != current_slot)
+        {
+            return last.take().and_then(|previous| previous.release_fence);
+        }
+        None
+    }
+
     pub fn present_slot(
         &self,
         slot: i32,
@@ -173,50 +203,61 @@ impl PresenterBridge {
         dataspace: i32,
         acquire_fence: Option<OwnedFd>,
     ) -> bool {
-        let mut last_frame = self.last_frame.lock().unwrap();
-        *last_frame = Some(LastFrame {
+        let mut last = self.last_frame.lock().unwrap();
+        if last
+            .as_ref()
+            .is_some_and(|frame| frame.release_fence.is_some())
+        {
+            return false;
+        }
+        let mut frame = LastFrame {
             slot,
             width,
             height,
             format,
             dataspace,
             acquire_fence,
-        });
-        present_slot_inner(
-            &self.peer,
-            &self.slots,
-            slot,
-            width,
-            height,
-            format,
-            dataspace,
-            last_frame
-                .as_ref()
-                .and_then(|frame| frame.acquire_fence.as_ref()),
-        )
+            release_fence: None,
+        };
+        let (presented, release) =
+            present_slot_inner(&self.peer, &self.slots, &self.releases, &frame);
+        frame.release_fence = release;
+        *last = Some(frame);
+        presented
     }
 }
 
 fn present_slot_inner(
     peer: &Mutex<PeerState>,
     slots: &Mutex<BTreeMap<i32, CachedHandle>>,
-    slot: i32,
-    width: u32,
-    height: u32,
-    format: u32,
-    dataspace: i32,
-    acquire_fence: Option<&OwnedFd>,
-) -> bool {
+
+    releases: &Mutex<Option<release::Tracker>>,
+    frame: &LastFrame,
+) -> (bool, Option<OwnedFd>) {
+    let LastFrame {
+        slot,
+        width,
+        height,
+        format,
+        dataspace,
+        ..
+    } = *frame;
+    let acquire_fence = frame.acquire_fence.as_ref();
     let mut peer_guard = peer.lock().unwrap();
     let Some(peer_fd) = peer_guard.fd.as_ref() else {
-        return false;
+        return (false, None);
     };
     let peer_gen = peer_guard.generation;
+    let fenced = match peer_guard.mode {
+        Mode::Fenced => true,
+        Mode::Legacy => false,
+        Mode::Waiting | Mode::Disabled => return (false, None),
+    };
 
     let mut slots = slots.lock().unwrap();
     let Some(cached) = slots.get_mut(&slot) else {
         eprintln!("virtual_composer_presenter_missing_slot slot={slot}");
-        return false;
+        return (false, None);
     };
 
     let send_handle = cached.sent_generation != peer_gen;
@@ -229,12 +270,30 @@ fn present_slot_inner(
             "virtual_composer_presenter_drop slot={slot} too_many_fds={}",
             num_fds + has_fence
         );
-        return false;
+        return (false, None);
     }
 
+    let reserved = if fenced {
+        match releases
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .reserve(slot, acquire_fence)
+        {
+            Ok(pair) => Some(pair),
+            Err(err) => {
+                eprintln!("virtual_composer_proxy_fence_err={err}");
+                return (false, None);
+            }
+        }
+    } else {
+        None
+    };
+    let seq = reserved.as_ref().map_or(0, |(seq, _)| *seq);
     let header = PresenterPacketHeader {
         magic: PACKET_MAGIC,
-        version: PACKET_VERSION,
+        version: if fenced { 2 } else { PACKET_VERSION },
         slot,
         width,
         height,
@@ -256,12 +315,12 @@ fn present_slot_inner(
     }
 
     let ints_slice: &[i32] = if send_handle { &cached.ints } else { &[] };
-    match send_packet(peer_fd.as_raw_fd(), &header, ints_slice, &fds_to_send) {
+    match send_packet(peer_fd.as_raw_fd(), &header, seq, ints_slice, &fds_to_send) {
         Ok(()) => {
             if send_handle {
                 cached.sent_generation = peer_gen;
             }
-            true
+            (true, reserved.map(|(_, fence)| fence))
         }
         Err(err) => {
             if err == libc::EPIPE || err == libc::ECONNRESET || err == libc::ENOTCONN {
@@ -270,7 +329,15 @@ fn present_slot_inner(
             } else if err != libc::EAGAIN && err != libc::EWOULDBLOCK {
                 eprintln!("virtual_composer_presenter_send_err errno={err}");
             }
-            false
+            if seq != 0 {
+                let _ = releases
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .complete(seq, slot);
+            }
+            (false, None)
         }
     }
 }
@@ -278,20 +345,26 @@ fn present_slot_inner(
 fn send_packet(
     sock_fd: RawFd,
     header: &PresenterPacketHeader,
+    seq: u64,
     ints: &[i32],
     fds: &[RawFd],
 ) -> Result<(), i32> {
+    let seq_bytes = seq.to_le_bytes();
     let mut iov = [
         libc::iovec {
             iov_base: (header as *const PresenterPacketHeader) as *mut libc::c_void,
             iov_len: std::mem::size_of::<PresenterPacketHeader>(),
         },
         libc::iovec {
+            iov_base: seq_bytes.as_ptr() as *mut libc::c_void,
+            iov_len: if seq == 0 { 0 } else { seq_bytes.len() },
+        },
+        libc::iovec {
             iov_base: ints.as_ptr() as *mut libc::c_void,
             iov_len: std::mem::size_of_val(ints),
         },
     ];
-    let iovlen = if ints.is_empty() { 1 } else { 2 };
+    let iovlen = if ints.is_empty() { 2 } else { 3 };
 
     let cmsg_space = if fds.is_empty() {
         0
@@ -441,6 +514,7 @@ fn accept_loop(addr: &str, peer: Arc<Mutex<PeerState>>, generation: Arc<AtomicU6
         let mut guard = peer.lock().unwrap();
         guard.fd = Some(owned);
         guard.generation = new_gen;
+        guard.mode = Mode::Legacy;
         println!("virtual_composer_presenter_connected gen={new_gen}");
     }
 }
@@ -452,56 +526,156 @@ fn control_loop(
     slots: Arc<Mutex<BTreeMap<i32, CachedHandle>>>,
     last_frame: Arc<Mutex<Option<LastFrame>>>,
     period: Arc<AtomicI32>,
+    releases: Arc<Mutex<Option<release::Tracker>>>,
 ) {
+    let mut waiting: BTreeMap<(u64, i32), OwnedFd> = BTreeMap::new();
     let mut buf = [0u8; 64];
     loop {
-        let n = unsafe {
-            libc::recv(
-                rx_fd.as_raw_fd(),
-                buf.as_mut_ptr().cast::<libc::c_void>(),
-                buf.len(),
-                0,
-            )
-        };
-        if n < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EINTR) {
+        let mut events = vec![libc::pollfd {
+            fd: rx_fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        events.extend(waiting.values().map(|fd| libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }));
+        if unsafe { libc::poll(events.as_mut_ptr(), events.len() as _, -1) } < 0 {
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
             break;
         }
+        let ready: Vec<_> = waiting
+            .keys()
+            .copied()
+            .zip(&events[1..])
+            .filter_map(|(key, event)| (event.revents != 0).then_some(key))
+            .collect();
+        for ((seq, slot), fd) in ready
+            .into_iter()
+            .filter_map(|key| waiting.remove(&key).map(|fd| (key, fd)))
+        {
+            if release::fence_status(&fd).ok() == Some(1) {
+                finish_release(&releases, seq, slot);
+            } else {
+                eprintln!("virtual_composer_release_fence_error slot={slot} seq={seq}");
+            }
+        }
+        if events[0].revents & libc::POLLIN == 0 {
+            if events[0].revents != 0 {
+                break;
+            }
+            continue;
+        }
+        let (n, mut fds) = match release::recv(rx_fd.as_raw_fd(), &mut buf) {
+            Ok(Some(packet)) => packet,
+            Ok(None) => continue,
+            Err(_) => break,
+        };
         if n == 0 {
             break;
         }
-        let packet = &buf[..n as usize];
+        let packet = &buf[..n];
+        if let Some((seq, slot)) = release::packet_id(packet) {
+            if fds.len() > 1 || waiting.contains_key(&(seq, slot)) {
+                continue;
+            }
+            let Some(acquire) = releases
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|tracker| tracker.acquire_for(seq, slot))
+            else {
+                continue;
+            };
+            if let Some(fence) = fds.pop().or(acquire) {
+                if release::fence_status(&fence).is_ok() {
+                    waiting.insert((seq, slot), fence);
+                }
+            } else {
+                finish_release(&releases, seq, slot);
+            }
+            continue;
+        }
+        if !fds.is_empty() {
+            continue;
+        }
         if let Some(period_ns) = display_period(packet) {
             period.store(period_ns, Ordering::Relaxed);
             continue;
         }
-        if packet != b"R" {
-            continue;
-        }
-        let last = last_frame.lock().unwrap();
-        let new_gen = generation.fetch_add(1, Ordering::AcqRel) + 1;
-        {
-            let mut guard = peer.lock().unwrap();
-            guard.generation = new_gen;
-        }
-        let resent = if let Some(f) = last.as_ref() {
-            present_slot_inner(
-                &peer,
-                &slots,
-                f.slot,
-                f.width,
-                f.height,
-                f.format,
-                f.dataspace,
-                f.acquire_fence.as_ref(),
-            )
-        } else {
-            false
+        let mut last = last_frame.lock().unwrap();
+        let mut guard = peer.lock().unwrap();
+        let next_mode = match packet {
+            b"V" => Mode::Waiting,
+            b"Q" => Mode::Disabled,
+            b"F" => {
+                let mut tracker = releases.lock().unwrap();
+                if tracker.is_none() {
+                    match release::Tracker::open() {
+                        Ok(new) => *tracker = Some(new),
+                        Err(err) => eprintln!("virtual_composer_release_unavailable={err}"),
+                    }
+                }
+                if tracker.is_some() {
+                    Mode::Fenced
+                } else {
+                    Mode::Disabled
+                }
+            }
+            b"R" if guard.mode == Mode::Waiting && releases.lock().unwrap().is_none() => {
+                Mode::Legacy
+            }
+            b"R" => guard.mode,
+            _ => continue,
         };
-        println!("virtual_composer_presenter_resync gen={new_gen} resent={resent}");
+        if packet != b"F" || guard.mode != next_mode {
+            guard.generation = generation.fetch_add(1, Ordering::AcqRel) + 1;
+        }
+        if next_mode == Mode::Fenced && guard.mode != Mode::Fenced {
+            println!("virtual_composer_release_fences_ready");
+        }
+        guard.mode = next_mode;
+        if packet == b"Q" {
+            // The barrier follows all presentations already queued to this viewer.
+            unsafe {
+                libc::send(
+                    rx_fd.as_raw_fd(),
+                    c"Q".as_ptr().cast(),
+                    1,
+                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+                )
+            };
+        }
+        drop(guard);
+
+        if packet == b"R" && matches!(next_mode, Mode::Legacy | Mode::Fenced) {
+            if let Some(frame) = last.as_mut() {
+                // Replay is only legal while SurfaceFlinger still holds this client target.
+                let ready = frame
+                    .release_fence
+                    .as_ref()
+                    .is_none_or(|fence| release::fence_status(fence).ok() == Some(1));
+                if ready {
+                    let (_, release) = present_slot_inner(&peer, &slots, &releases, frame);
+                    if release.is_some() {
+                        frame.release_fence = release;
+                    }
+                }
+            }
+        }
+    }
+    // Lost acknowledgements are never treated as proof that a GPU read completed.
+    peer.lock().unwrap().mode = Mode::Disabled;
+}
+
+fn finish_release(releases: &Mutex<Option<release::Tracker>>, seq: u64, slot: i32) {
+    if let Some(tracker) = releases.lock().unwrap().as_mut() {
+        if let Err(err) = tracker.complete(seq, slot) {
+            eprintln!("virtual_composer_proxy_signal_err slot={slot} seq={seq} error={err}");
+        }
     }
 }
 

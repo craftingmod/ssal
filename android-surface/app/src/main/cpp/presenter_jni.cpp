@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
@@ -42,6 +43,8 @@ namespace {
 
 constexpr uint32_t kPacketMagic = 0x5353414C; // 'SSAL'
 constexpr uint32_t kPacketVersion = 1;
+constexpr uint32_t kReleaseVersion = 2;
+constexpr uint32_t kReleaseMagic = 0x534c5253; // SRLS
 constexpr uint32_t kTouchMagic = 0x53544348; // 'STCH'
 constexpr uint32_t kDisplayMagic = 0x53444953; // SDIS
 constexpr uint32_t kKeyMagic = 0x534B4559; // 'SKEY'
@@ -188,14 +191,37 @@ void close_fds(const std::vector<int>& fds) {
 struct NativePresenter {
     using Buffer = std::shared_ptr<AHardwareBuffer>;
 
+    struct Release {
+        uint32_t magic = kReleaseMagic;
+        int32_t slot;
+        uint64_t seq;
+    };
+    static_assert(sizeof(Release) == 16);
+
+    struct Completion {
+        Release packet;
+        int fence;
+        Completion(int32_t slot, uint64_t seq, int fence)
+            : packet{kReleaseMagic, slot, seq}, fence(fence) {}
+        ~Completion() { if (fence >= 0) close(fence); }
+    };
+
     struct Frame {
         PresenterPacketHeader header;
         Buffer buffer;
         int fence;
+        NativePresenter& owner;
+        uint64_t epoch;
+        uint64_t seq;
 
-        Frame(PresenterPacketHeader header, Buffer buffer, int fence)
-            : header(header), buffer(std::move(buffer)), fence(fence) {}
-        ~Frame() { if (fence >= 0) close(fence); }
+        Frame(PresenterPacketHeader header, Buffer buffer, int fence, NativePresenter& owner,
+              uint64_t epoch, uint64_t seq)
+            : header(header), buffer(std::move(buffer)), fence(fence),
+              owner(owner), epoch(epoch), seq(seq) {}
+        ~Frame() {
+            if (fence >= 0) close(fence);
+            if (seq) owner.queue_release(epoch, header.slot, seq, -1);
+        }
     };
 
     struct CachedSlot {
@@ -231,6 +257,13 @@ struct NativePresenter {
     std::mutex input_mutex;
     std::deque<Input> input_queue;
     bool peer_connected = false;
+    uint64_t peer_epoch = 0;
+    std::deque<std::unique_ptr<Completion>> release_queue;
+    std::atomic<bool> supports_release{false};
+    std::atomic<bool> render_stopping{false};
+    std::condition_variable close_cv;
+    bool fenced_peer = false;
+    bool release_drained = false;
     std::optional<DisplayInfo> display_info;
     uint64_t display_revision = 0;
     std::atomic<bool> replay_requested{false};
@@ -263,6 +296,7 @@ struct NativePresenter {
     PFNEGLCREATESYNCKHRPROC create_sync = nullptr;
     PFNEGLWAITSYNCKHRPROC wait_sync = nullptr;
     PFNEGLDESTROYSYNCKHRPROC destroy_sync = nullptr;
+    PFNEGLDUPNATIVEFENCEFDANDROIDPROC dup_native_fence = nullptr;
 
     std::mutex geom_mutex;
     uint32_t guest_width = 0;
@@ -287,15 +321,27 @@ struct NativePresenter {
         rx_thread = std::thread(&NativePresenter::run_loop, this);
     }
 
+
     ~NativePresenter() {
+        std::unique_ptr<Frame> dropped;
         {
             std::lock_guard<std::mutex> lock(render_mutex);
-            running.store(false, std::memory_order_release);
+            render_stopping.store(true, std::memory_order_release);
+            dropped = std::move(mailbox);
         }
-        wake_receiver();
+        dropped.reset();
         render_cv.notify_all();
-        rx_thread.join();
         render_thread.join();
+        {
+            std::unique_lock<std::mutex> lock(input_mutex);
+            wake_receiver();
+            close_cv.wait_for(lock, std::chrono::milliseconds(500), [&] {
+                return !peer_connected || !fenced_peer || release_drained;
+            });
+        }
+        running.store(false, std::memory_order_release);
+        wake_receiver();
+        rx_thread.join();
         if (requested_window) ANativeWindow_release(requested_window);
         if (wake_fd >= 0) close(wake_fd);
     }
@@ -379,15 +425,22 @@ struct NativePresenter {
         pfn_glEGLImageTargetTexture2DOES =
             reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(
                 eglGetProcAddress("glEGLImageTargetTexture2DOES"));
+        create_sync = nullptr;
+        wait_sync = nullptr;
+        destroy_sync = nullptr;
+        dup_native_fence = nullptr;
         const char* extensions = eglQueryString(egl_display, EGL_EXTENSIONS);
-        if (extensions && strstr(extensions, "EGL_ANDROID_native_fence_sync") &&
-            strstr(extensions, "EGL_KHR_wait_sync")) {
+        if (extensions && strstr(extensions, "EGL_ANDROID_native_fence_sync")) {
             create_sync = reinterpret_cast<PFNEGLCREATESYNCKHRPROC>(
                 eglGetProcAddress("eglCreateSyncKHR"));
-            wait_sync = reinterpret_cast<PFNEGLWAITSYNCKHRPROC>(
-                eglGetProcAddress("eglWaitSyncKHR"));
             destroy_sync = reinterpret_cast<PFNEGLDESTROYSYNCKHRPROC>(
                 eglGetProcAddress("eglDestroySyncKHR"));
+            dup_native_fence = reinterpret_cast<PFNEGLDUPNATIVEFENCEFDANDROIDPROC>(
+                eglGetProcAddress("eglDupNativeFenceFDANDROID"));
+            if (strstr(extensions, "EGL_KHR_wait_sync")) {
+                wait_sync = reinterpret_cast<PFNEGLWAITSYNCKHRPROC>(
+                    eglGetProcAddress("eglWaitSyncKHR"));
+            }
         }
         if (!pfn_eglGetNativeClientBufferANDROID || !pfn_eglCreateImageKHR ||
             !pfn_eglDestroyImageKHR || !pfn_glEGLImageTargetTexture2DOES) {
@@ -504,6 +557,8 @@ struct NativePresenter {
                 if (egl_surface != EGL_NO_SURFACE &&
                     eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context)) {
                     LOGI("Created EGLWindowSurface %dx%d", width, height);
+                    supports_release.store(create_sync && destroy_sync && dup_native_fence,
+                                           std::memory_order_release);
                     replay_requested.store(true, std::memory_order_release);
                     wake_receiver();
                 } else {
@@ -525,13 +580,13 @@ struct NativePresenter {
         pthread_setname_np(pthread_self(), "SsalEglRender");
         uint64_t generation = 0;
         std::unique_lock<std::mutex> lock(render_mutex);
-        while (running.load(std::memory_order_acquire)) {
+        while (!render_stopping.load(std::memory_order_acquire)) {
             render_cv.wait(lock, [&] {
-                return !running.load(std::memory_order_acquire) ||
+                return render_stopping.load(std::memory_order_acquire) ||
                     surface_request != surface_applied || generation != connection_generation ||
                     (egl_surface != EGL_NO_SURFACE && mailbox);
             });
-            if (!running.load(std::memory_order_acquire)) break;
+            if (render_stopping.load(std::memory_order_acquire)) break;
             if (surface_request != surface_applied) {
                 const auto request = surface_request;
                 const auto width = requested_width;
@@ -565,7 +620,7 @@ struct NativePresenter {
 
     std::unique_ptr<Frame> decode_packet(const PresenterPacketHeader& hdr,
                                          const int32_t* ints,
-                                         std::vector<int>& fds) {
+                                         std::vector<int>& fds, uint64_t seq) {
         if (hdr.num_fds > 0 || hdr.num_ints > 0) {
             if (!create_from_handle) {
                 close_fds(fds);
@@ -728,7 +783,7 @@ struct NativePresenter {
             if (fence >= 0) close(fence);
             return nullptr;
         }
-        return std::make_unique<Frame>(hdr, it->second, fence);
+        return std::make_unique<Frame>(hdr, it->second, fence, *this, peer_epoch, seq);
     }
 
     GLuint texture_for(const Frame& frame) {
@@ -815,13 +870,57 @@ struct NativePresenter {
         glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture);
         glUniform1i(gl_tex_loc, 0);
 
+        if (frame.seq && !supports_release.load(std::memory_order_acquire)) return;
+        const auto seq = std::exchange(frame.seq, 0);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        if (seq) export_release(frame, seq);
 
         if (!eglSwapBuffers(egl_display, egl_surface)) {
             LOGE("eglSwapBuffers failed: 0x%x", eglGetError());
         }
     }
 
+
+    void export_release(const Frame& frame, uint64_t seq) {
+        EGLSyncKHR sync = create_sync(egl_display, EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
+        if (sync != EGL_NO_SYNC_KHR) {
+            glFlush();
+            int fd = dup_native_fence(egl_display, sync);
+            destroy_sync(egl_display, sync);
+            if (fd >= 0) {
+                queue_release(frame.epoch, frame.header.slot, seq, fd);
+                return;
+            }
+        }
+        LOGE("Could not export GPU release slot=%d seq=%llu", frame.header.slot,
+             static_cast<unsigned long long>(seq));
+    }
+
+    void queue_release(uint64_t epoch, int32_t slot, uint64_t seq, int fence) {
+        auto completion = std::make_unique<Completion>(slot, seq, fence);
+        std::lock_guard<std::mutex> lock(input_mutex);
+        if (!peer_connected || peer_epoch != epoch) return;
+        release_queue.push_back(std::move(completion));
+        wake_receiver();
+    }
+
+    static ssize_t send_release(int sock, const Completion& release) {
+        iovec iov{const_cast<Release*>(&release.packet), sizeof(Release)};
+        msghdr msg{};
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))]{};
+        if (release.fence >= 0) {
+            msg.msg_control = control;
+            msg.msg_controllen = sizeof(control);
+            auto* cmsg = CMSG_FIRSTHDR(&msg);
+            cmsg->cmsg_level = SOL_SOCKET;
+            cmsg->cmsg_type = SCM_RIGHTS;
+            cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+            std::memcpy(CMSG_DATA(cmsg), &release.fence, sizeof(int));
+        }
+        return sendmsg(sock, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
+    }
 
     void set_display_info(uint32_t width, uint32_t height, uint32_t refresh_mhz) {
         if (!width || !height || !refresh_mhz) return;
@@ -906,6 +1005,7 @@ struct NativePresenter {
     void publish(std::unique_ptr<Frame> frame) {
         {
             std::lock_guard<std::mutex> lock(render_mutex);
+            if (render_stopping.load(std::memory_order_acquire)) return;
             frame.swap(mailbox);
         }
         render_cv.notify_one();
@@ -919,32 +1019,55 @@ struct NativePresenter {
     void serve_peer(int sock) {
         {
             std::lock_guard<std::mutex> lock(input_mutex);
+            ++peer_epoch;
             peer_connected = true;
+            fenced_peer = false;
+            release_drained = false;
+            if (supports_release.load(std::memory_order_acquire)) {
+                replay_requested.store(true, std::memory_order_release);
+            }
         }
         receive_from_peer(sock);
         {
             std::lock_guard<std::mutex> lock(input_mutex);
             peer_connected = false;
             input_queue.clear();
+            release_queue.clear();
         }
+        close_cv.notify_all();
         close(sock);
         clear_slot_cache();
     }
 
     void receive_from_peer(int sock) {
         std::vector<uint8_t> payload(
-            sizeof(PresenterPacketHeader) + kMaxInts * sizeof(int32_t));
+            sizeof(PresenterPacketHeader) + sizeof(uint64_t) + kMaxInts * sizeof(int32_t));
         std::vector<uint8_t> cmsg_buf(CMSG_SPACE(kMaxScmFds * sizeof(int)));
 
         std::unique_ptr<Frame> pending;
         std::optional<Input> outbound;
         bool input_prepared = false;
+        bool release_announced = false;
+        bool quiesce_sent = false;
+        bool quiesced = false;
+        std::unique_ptr<Completion> completion;
         uint64_t sent_display_revision = 0;
         while (running.load(std::memory_order_acquire)) {
             std::optional<DisplayInfo> display;
             uint64_t revision = 0;
+            bool quiesce = false;
             {
                 std::lock_guard<std::mutex> lock(input_mutex);
+                if (!completion && !release_queue.empty()) {
+                    completion = std::move(release_queue.front());
+                    release_queue.pop_front();
+                }
+                if (quiesced && !completion && release_queue.empty()) {
+                    release_drained = true;
+                    close_cv.notify_all();
+                }
+                quiesce = fenced_peer && !quiesce_sent &&
+                    render_stopping.load(std::memory_order_acquire);
                 revision = display_revision;
                 if (revision != sent_display_revision) display = display_info;
                 if (!outbound && !input_queue.empty()) {
@@ -961,7 +1084,8 @@ struct NativePresenter {
             }
 
             const bool replay = replay_requested.load(std::memory_order_acquire);
-            const short interest = POLLIN | (outbound || display || replay ? POLLOUT : 0);
+            const bool announce = !release_announced && supports_release.load(std::memory_order_acquire);
+            const short interest = POLLIN | (outbound || display || replay || announce || completion || quiesce ? POLLOUT : 0);
             struct pollfd events[] = {
                 {sock, interest, 0},
                 {wake_fd, POLLIN, 0},
@@ -974,11 +1098,32 @@ struct NativePresenter {
             if (events[1].revents & POLLIN) drain_wake();
             if (!running.load(std::memory_order_acquire)) break;
             if (events[0].revents & (POLLHUP | POLLERR | POLLNVAL)) break;
+            if ((events[0].revents & POLLOUT) && quiesce) {
+                if (send(sock, "Q", 1, MSG_DONTWAIT | MSG_NOSIGNAL) >= 0) {
+                    quiesce_sent = true;
+                } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                    break;
+                }
+            }
+            if ((events[0].revents & POLLOUT) && announce) {
+                if (send(sock, "F", 1, MSG_DONTWAIT | MSG_NOSIGNAL) >= 0) {
+                    release_announced = true;
+                } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                    break;
+                }
+            }
+            if ((events[0].revents & POLLOUT) && completion) {
+                if (send_release(sock, *completion) >= 0) {
+                    completion.reset();
+                } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                    break;
+                }
+            }
             if ((events[0].revents & POLLOUT) && display &&
                 send(sock, &*display, sizeof(DisplayInfo), MSG_DONTWAIT | MSG_NOSIGNAL) >= 0) {
                 sent_display_revision = revision;
             }
-            if ((events[0].revents & POLLOUT) && replay &&
+            if ((events[0].revents & POLLOUT) && replay && (!announce || release_announced) &&
                 replay_requested.exchange(false, std::memory_order_acq_rel)) {
                 if (send(sock, "R", 1, MSG_DONTWAIT | MSG_NOSIGNAL) < 0 &&
                     (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
@@ -1023,11 +1168,6 @@ struct NativePresenter {
                 LOGW("recvmsg failed: errno=%d", errno);
                 break;
             }
-            if (n == 0) {
-                LOGI("Presenter socket closed by peer");
-                break;
-            }
-
             std::vector<int> fds;
             for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
                  cmsg != nullptr;
@@ -1039,6 +1179,17 @@ struct NativePresenter {
                 }
             }
 
+            if (n == 0) {
+                close_fds(fds);
+                LOGI("Presenter socket closed by peer");
+                break;
+            }
+            if (quiesce_sent && n == 1 && payload[0] == 'Q' && fds.empty() &&
+                !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))) {
+                quiesced = true;
+                pending.reset();
+                continue;
+            }
             if (static_cast<size_t>(n) < sizeof(PresenterPacketHeader) ||
                 (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))) {
                 close_fds(fds);
@@ -1047,12 +1198,14 @@ struct NativePresenter {
 
             PresenterPacketHeader hdr{};
             std::memcpy(&hdr, payload.data(), sizeof(hdr));
+            const bool fenced = hdr.version == kReleaseVersion;
+            const size_t header_size = sizeof(hdr) + (fenced ? sizeof(uint64_t) : 0);
             const size_t expected_bytes =
-                sizeof(hdr) + static_cast<size_t>(hdr.num_ints) * sizeof(int32_t);
+                header_size + static_cast<size_t>(hdr.num_ints) * sizeof(int32_t);
             const size_t expected_fds =
                 static_cast<size_t>(hdr.num_fds) + (hdr.has_fence ? 1 : 0);
 
-            if (hdr.magic != kPacketMagic || hdr.version != kPacketVersion ||
+            if (hdr.magic != kPacketMagic || (hdr.version != kPacketVersion && !fenced) ||
                 hdr.slot < 0 || hdr.width == 0 || hdr.height == 0 || hdr.has_fence > 1 ||
                 hdr.num_fds > kMaxScmFds || hdr.num_ints > kMaxInts ||
                 static_cast<size_t>(n) != expected_bytes ||
@@ -1061,12 +1214,26 @@ struct NativePresenter {
                 continue;
             }
 
-            const auto* ints = reinterpret_cast<const int32_t*>(
-                payload.data() + sizeof(hdr));
-            auto frame = decode_packet(hdr, ints, fds);
-            if (!frame) continue;
+            uint64_t seq = 0;
+            if (fenced) {
+                std::memcpy(&seq, payload.data() + sizeof(hdr), sizeof(seq));
+                if (!seq) {
+                    close_fds(fds);
+                    continue;
+                }
+            }
+            const auto* ints = reinterpret_cast<const int32_t*>(payload.data() + header_size);
+            if (seq) {
+                std::lock_guard<std::mutex> lock(input_mutex);
+                fenced_peer = true;
+            }
+            auto frame = decode_packet(hdr, ints, fds, seq);
+            if (!frame) {
+                if (seq) queue_release(peer_epoch, hdr.slot, seq, -1);
+                continue;
+            }
             pending.reset();
-            if (frame->fence >= 0) {
+            if (frame->fence >= 0 && !render_stopping.load(std::memory_order_acquire)) {
                 std::unique_ptr<Frame> dropped;
                 {
                     std::lock_guard<std::mutex> lock(render_mutex);

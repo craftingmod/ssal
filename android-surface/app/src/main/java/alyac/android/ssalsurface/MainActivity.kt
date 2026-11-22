@@ -161,6 +161,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onPause() {
         cancelActiveTouch()
         resumed = false
+        nativePresenter?.sendKey(KeyEvent.KEYCODE_SLEEP, SystemClock.uptimeMillis())
         canvasReady = false
         observer?.stopWatching()
         observer = null

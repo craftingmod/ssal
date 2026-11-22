@@ -2,6 +2,7 @@
 rsbinder::include_aidl!("composer3");
 
 mod presenter;
+mod release;
 
 use android::hardware::common::NativeHandle::NativeHandle;
 use android::hardware::graphics::common::{
@@ -36,6 +37,7 @@ use android::hardware::graphics::composer3::{
     OverlayProperties::OverlayProperties,
     PerFrameMetadataKey::PerFrameMetadataKey,
     PowerMode::PowerMode,
+    PresentFence::PresentFence,
     PresentOrValidate::{PresentOrValidate, Result::Result as PresentOrValidateResult},
     ReadbackBufferAttributes::ReadbackBufferAttributes,
     ReleaseFences::ReleaseFences,
@@ -94,6 +96,7 @@ struct DisplayState {
     current_slot: Option<i32>,
     current_dataspace: i32,
     current_acquire_fence: Option<OwnedFd>,
+    current_acquire_valid: bool,
 }
 
 impl Default for DisplayState {
@@ -108,6 +111,7 @@ impl Default for DisplayState {
             current_slot: None,
             current_dataspace: 0,
             current_acquire_fence: None,
+            current_acquire_valid: true,
         }
     }
 }
@@ -261,10 +265,8 @@ impl IComposerClient for VirtualComposerClient {
                     .r#fence
                     .as_ref()
                     .and_then(|pfd| presenter::dup_fd(pfd.as_raw_fd()));
-                if client_target.r#buffer.r#fence.is_some() && state.current_acquire_fence.is_none()
-                {
-                    state.current_slot = None;
-                }
+                state.current_acquire_valid = client_target.r#buffer.r#fence.is_none()
+                    || state.current_acquire_fence.is_some();
             }
 
             if cmd.r#validateDisplay || cmd.r#presentOrValidateDisplay {
@@ -304,6 +306,7 @@ impl IComposerClient for VirtualComposerClient {
             if cmd.r#presentDisplay {
                 state.present_count += 1;
                 let count = state.present_count;
+                // FramebufferSurface attaches this command's fence to the previous client target.
                 let fence = state
                     .current_acquire_fence
                     .as_ref()
@@ -311,7 +314,16 @@ impl IComposerClient for VirtualComposerClient {
                 let slot_and_fence = state
                     .current_slot
                     .zip(fence.map_or(Some(None), |fd| fd.map(Some)));
-                let presented = if let Some((slot, fence)) = slot_and_fence {
+
+                if let Some(fence) = self.presenter.retire_previous(state.current_slot) {
+                    results.push(CommandResultPayload::r#PresentFence(PresentFence {
+                        r#display: DISPLAY_ID,
+                        r#fence: Some(ParcelFileDescriptor::new(fence)),
+                    }));
+                }
+                let presented = if let Some((slot, fence)) =
+                    slot_and_fence.filter(|_| state.current_acquire_valid)
+                {
                     self.presenter.present_slot(
                         slot,
                         WIDTH as u32,

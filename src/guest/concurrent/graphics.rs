@@ -300,7 +300,7 @@ pub(in crate::guest) fn apply_virtual_composer_access(
         .types
         .get("hal_graphics_allocator_default")
         .ok_or_else(|| io::Error::other("Guest hal_graphics_allocator_default type missing"))?;
-    let rules: [(&str, &str, &str, &str, &[&str]); 19] = [
+    let rules: [(&str, &str, &str, &str, &[&str]); 22] = [
         (composer, "r", sys_file, "file", &["entrypoint", "execute", "execute_no_trans", "read", "open", "getattr", "map"]),
         (composer, "r", "ksu", "fd", &["use"]),
         (composer, "r", "ksu", "fifo_file", &["write"]),
@@ -312,6 +312,9 @@ pub(in crate::guest) fn apply_virtual_composer_access(
         (composer, "r", sf, "binder", &["call", "transfer"]),
         (composer, "r", sf, "fd", &["use"]),
         (composer, "r", alloc, "fd", &["use"]),
+        (composer, "r", "untrusted_app", "fd", &["use"]),
+        (composer, "r", "gpu_device", "chr_file", &["read", "write", "open", "ioctl"]),
+        (sf, "r", composer, "fd", &["use"]),
         ("untrusted_app", "r", alloc, "fd", &["use"]),
         ("untrusted_app", "r", sf, "fd", &["use"]),
         ("untrusted_app", "r", composer, "fd", &["use"]),
@@ -324,7 +327,7 @@ pub(in crate::guest) fn apply_virtual_composer_access(
     for (src, _src_role, dst, class, perms) in rules {
         let src_ctx = format!("u:r:{src}:s0");
         let dst_role = if matches!(class, "binder" | "fd" | "fifo_file" | "unix_stream_socket")
-            && (dst == "ksu" || dst == sf || dst == sm || dst == composer || dst == alloc)
+            && (dst == "ksu" || dst == "untrusted_app" || dst == sf || dst == sm || dst == composer || dst == alloc)
         {
             "r"
         } else {
@@ -348,6 +351,14 @@ pub(in crate::guest) fn apply_virtual_composer_access(
                 "Guest Virtual Composer SELinux rule failed: {rule}"
             )));
         }
+    }
+    let release_ioctls = format!("allowxperm {composer} gpu_device chr_file ioctl {{ 0x0940-0x0943 }}");
+    if !Command::new("/data/adb/ksu/bin/ksud")
+        .args(["sepolicy", "patch", &release_ioctls])
+        .status()?
+        .success()
+    {
+        return Err(io::Error::other(format!("Guest release fence policy failed: {release_ioctls}")));
     }
     println!("Guest Virtual Composer SELinux rules verified for {composer_sid}");
     for client in [
