@@ -13,7 +13,7 @@ pub mod native;
 pub mod runtime;
 mod symbols;
 
-const VERSION: u32 = 90;
+const VERSION: u32 = 91;
 
 const HOST_MLS_ATTRIBUTES: &[&str] = &[
     "mlstrustedsubject",
@@ -1463,6 +1463,22 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
             }
         }
     }
+    // SurfaceFlinger can pass Composer sync fences to system_server.
+    if let (Some(system_server), Some(composer)) = (
+        plan.types.get("system_server"),
+        plan.types.get("hal_graphics_composer_default"),
+    ) {
+        let rule = format!("allow {system_server} {composer} fd {{ use }}");
+        if plan.rules.insert(rule.clone()) {
+            native::record(
+                &mut native_rules,
+                rule,
+                1,
+                1,
+                &[system_server, composer, "fd", "use"],
+            );
+        }
+    }
     if active_attributes.contains("appdomain") {
         if let Some(appdomain) = plan.attributes.get("appdomain") {
             for (class, permission) in [("fd", "use"), ("fifo_file", "write")] {
@@ -2857,6 +2873,28 @@ mod tests {
         assert_eq!(
             plan.unmapped_constraint_attributes,
             BTreeSet::from(["custom_mls_attr".to_owned()])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn system_server_can_use_hal_graphics_composer_default_fds_without_appdomain() -> io::Result<()> {
+        let files = BTreeMap::from([(
+            "system/etc/selinux/plat_sepolicy.cil".into(),
+            "(type system_server) (type hal_graphics_composer_default)".into(),
+        )]);
+        let plan = generate("p0004", &files)?;
+        let expected =
+            "allow ssal_p0004_system_server ssal_p0004_hal_graphics_composer_default fd { use }";
+        assert!(plan.rules.contains(expected));
+        assert_eq!(
+            plan.native_rules[expected][0].args,
+            [
+                "ssal_p0004_system_server",
+                "ssal_p0004_hal_graphics_composer_default",
+                "fd",
+                "use",
+            ]
         );
         Ok(())
     }

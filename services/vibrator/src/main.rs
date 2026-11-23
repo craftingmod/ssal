@@ -17,7 +17,7 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Write},
     os::fd::FromRawFd,
-    process::Command,
+    process::{Command, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -31,7 +31,29 @@ const HAL: &str = "android.hardware.vibrator.IVibrator/default";
 #[serde(tag = "cmd", rename_all = "snake_case")]
 enum HostCommand {
     On { ms: i32 },
+    Perform { effect_id: i32 },
     Off,
+}
+
+impl HostCommand {
+    fn command(self) -> Command {
+        let mut command = Command::new("/system/bin/cmd");
+        // cmd passes its stdio FDs to system_server over Binder.
+        command
+            .arg("vibrator_manager")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // Background mode lets the provider handle cancel during a pulse.
+        match self {
+            Self::On { ms } => command.args(["synced", "-B", "oneshot", &ms.max(1).to_string()]),
+            Self::Perform { effect_id } => {
+                command.args(["synced", "-B", "prebaked", "-b", &effect_id.to_string()])
+            }
+            Self::Off => command.arg("cancel"),
+        };
+        command
+    }
 }
 
 fn unsupported() -> Status {
@@ -40,33 +62,32 @@ fn unsupported() -> Status {
 
 #[derive(Clone)]
 struct Vibrator {
-    host_tx: Arc<Mutex<Option<File>>>,
+    host_tx: Arc<Mutex<File>>,
     generation: Arc<AtomicU64>,
 }
 
 impl Vibrator {
     fn send(&self, cmd: &HostCommand) {
-        if let Some(tx) = self.host_tx.lock().unwrap().as_mut() {
-            if serde_json::to_writer(&mut *tx, cmd).is_ok() {
-                let _ = tx.write_all(b"\n");
-                let _ = tx.flush();
-            }
+        let mut tx = self.host_tx.lock().unwrap();
+        let result = serde_json::to_writer(&mut *tx, cmd)
+            .map_err(io::Error::other)
+            .and_then(|()| tx.write_all(b"\n"));
+        if let Err(error) = result {
+            eprintln!("ssal-vibrator: provider write failed: {error}");
         }
     }
 
-    fn trigger(&self, ms: i32, callback: Option<Strong<dyn IVibratorCallback>>) {
+    fn trigger(&self, cmd: HostCommand, ms: i32, callback: Strong<dyn IVibratorCallback>) {
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.send(&HostCommand::On { ms });
-        if let Some(cb) = callback {
-            let generation = Arc::clone(&self.generation);
-            let delay = Duration::from_millis(ms.max(0) as u64);
-            std::thread::spawn(move || {
-                std::thread::sleep(delay);
-                if generation.load(Ordering::SeqCst) == gen {
-                    let _ = cb.onComplete();
-                }
-            });
-        }
+        self.send(&cmd);
+        let generation = Arc::clone(&self.generation);
+        let delay = Duration::from_millis(ms.max(0) as u64);
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            if generation.load(Ordering::SeqCst) == gen {
+                let _ = callback.onComplete();
+            }
+        });
     }
 }
 
@@ -88,7 +109,8 @@ impl IVibrator for Vibrator {
         timeout_ms: i32,
         callback: &Strong<dyn IVibratorCallback>,
     ) -> BinderResult<()> {
-        self.trigger(timeout_ms.max(1), Some(callback.clone()));
+        let ms = timeout_ms.max(1);
+        self.trigger(HostCommand::On { ms }, ms, callback.clone());
         Ok(())
     }
 
@@ -98,6 +120,7 @@ impl IVibrator for Vibrator {
         _strength: EffectStrength,
         callback: &Strong<dyn IVibratorCallback>,
     ) -> BinderResult<i32> {
+        // The shell command does not report the Host effect duration.
         let ms = match effect {
             Effect::TICK => 10,
             Effect::POP => 15,
@@ -107,7 +130,11 @@ impl IVibrator for Vibrator {
             Effect::HEAVY_CLICK => 35,
             _ => return Err(unsupported()),
         };
-        self.trigger(ms, Some(callback.clone()));
+        self.trigger(
+            HostCommand::Perform { effect_id: effect.0 },
+            ms,
+            callback.clone(),
+        );
         Ok(ms)
     }
 
@@ -223,33 +250,22 @@ fn host_provider(expected_device: u64) -> Result<()> {
         let Ok(cmd) = serde_json::from_str::<HostCommand>(&line) else {
             continue;
         };
-        match cmd {
-            HostCommand::On { ms } => {
-                let _ = Command::new("/system/bin/cmd")
-                    .args(["vibrator", "vibrate", &ms.max(1).to_string()])
-                    .status();
-            }
-            HostCommand::Off => {
-                let _ = Command::new("/system/bin/cmd")
-                    .args(["vibrator", "cancel"])
-                    .status();
-            }
+        match cmd.command().status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => eprintln!("ssal-vibrator: Host vibrator_manager exited with {status}"),
+            Err(error) => eprintln!("ssal-vibrator: Host vibrator_manager failed: {error}"),
         }
     }
     Ok(())
 }
 
-fn serve(device: u64, context: &str, source_mode: &str) -> Result<()> {
+fn serve(device: u64, context: &str) -> Result<()> {
     ssal_binder_service::init(device, context)?;
-    let host_tx = if source_mode == "host" {
-        let dup = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_DUPFD_CLOEXEC, 0) };
-        if dup < 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        Some(unsafe { File::from_raw_fd(dup) })
-    } else {
-        None
-    };
+    let dup = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_DUPFD_CLOEXEC, 0) };
+    if dup < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let host_tx = unsafe { File::from_raw_fd(dup) };
     let vibrator = Vibrator {
         host_tx: Arc::new(Mutex::new(host_tx)),
         generation: Arc::new(AtomicU64::new(0)),
@@ -261,18 +277,41 @@ fn serve(device: u64, context: &str, source_mode: &str) -> Result<()> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let result = match args.get(1).map(String::as_str) {
-        Some("serve") if args.len() == 5 => args[2]
+        Some("serve") if args.len() == 4 => args[2]
             .parse()
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
-            .and_then(|device| serve(device, &args[3], &args[4])),
+            .and_then(|device| serve(device, &args[3])),
         Some("host-provider") if args.len() == 3 => args[2]
             .parse()
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
             .and_then(host_provider),
-        _ => Err("usage: ssal-vibrator <serve <device> <context> <source>|host-provider <device>>".into()),
+        _ => Err("usage: ssal-vibrator <serve <device> <context>|host-provider <device>>".into()),
     };
     if let Err(error) = result {
         eprintln!("ssal-vibrator: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HostCommand;
+
+    #[test]
+    fn host_commands_use_vibrator_manager() {
+        let on = HostCommand::On { ms: 20 }.command();
+        assert_eq!(on.get_program(), "/system/bin/cmd");
+        assert!(on
+            .get_args()
+            .eq(["vibrator_manager", "synced", "-B", "oneshot", "20"]));
+        let perform = HostCommand::Perform {
+            effect_id: super::Effect::DOUBLE_CLICK.0,
+        }
+        .command();
+        assert!(perform
+            .get_args()
+            .eq(["vibrator_manager", "synced", "-B", "prebaked", "-b", "1"]));
+        let off = HostCommand::Off.command();
+        assert!(off.get_args().eq(["vibrator_manager", "cancel"]));
     }
 }

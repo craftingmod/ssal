@@ -38,63 +38,47 @@ pub(in crate::guest) fn start(
         .ok_or_else(|| io::Error::other("Guest Vibrator SELinux policy missing"))?;
     let context = plan.context(SERVICE.domain, true)?;
     crate::diagnostics::selinux::require_guest_domain_mode(&plan, &context)?;
-    let source = std::env::var("SSAL_GUEST_VIBRATOR_SOURCE").unwrap_or_else(|_| "host".into());
-    let input = match source.as_str() {
-        "diagnostic" => Stdio::null(),
-        "host" => {
-            let host = fs::metadata("/dev/binder")?;
-            if !host.file_type().is_char_device() || host.rdev() == guest_binder {
-                return Err(io::Error::other(
-                    "Host vibrator provider Binder identity mismatch",
-                ));
+    let host = fs::metadata("/dev/binder")?;
+    if !host.file_type().is_char_device() || host.rdev() == guest_binder {
+        return Err(io::Error::other(
+            "Host vibrator provider Binder identity mismatch",
+        ));
+    }
+    let (guest_sock, host_sock) = UnixStream::pair()?;
+    let parent = std::process::id() as libc::pid_t;
+    let log = root.join("run/ssal/vibrator-provider.log");
+    let mut command = Command::new(bin.join("ssal-vibrator"));
+    command
+        .env_clear()
+        .args(["host-provider", &host.rdev().to_string()])
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(host_sock)))
+        .stdout(Stdio::null())
+        .stderr(File::create(&log)?);
+    unsafe {
+        command.pre_exec(move || {
+            ssal::unix::cloexec_unexpected_fds()?;
+            crate::guest::process::command::isolate_process_group(false)?;
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
+                || libc::getppid() != parent
+            {
+                return Err(io::Error::other("Host vibrator provider parent disappeared"));
             }
-            let (guest_sock, host_sock) = UnixStream::pair()?;
-            let parent = std::process::id() as libc::pid_t;
-            let log = root.join("run/ssal/vibrator-provider.log");
-            let mut command = Command::new(bin.join("ssal-vibrator"));
-            command
-                .env_clear()
-                .args(["host-provider", &host.rdev().to_string()])
-                .stdin(Stdio::from(std::os::fd::OwnedFd::from(host_sock)))
-                .stdout(Stdio::null())
-                .stderr(File::create(&log)?);
-            unsafe {
-                command.pre_exec(move || {
-                    ssal::unix::cloexec_unexpected_fds()?;
-                    crate::guest::process::command::isolate_process_group(false)?;
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
-                        || libc::getppid() != parent
-                    {
-                        return Err(io::Error::other("Host vibrator provider parent disappeared"));
-                    }
-                    Ok(())
-                });
-            }
-            let child = command.spawn()?;
-            services.push(Service::from_child(child, log));
-            Stdio::from(std::os::fd::OwnedFd::from(guest_sock))
-        }
-        _ => {
-            return Err(io::Error::other(
-                "SSAL_GUEST_VIBRATOR_SOURCE must be host or diagnostic",
-            ))
-        }
-    };
+            Ok(())
+        });
+    }
+    let child = command.spawn()?;
+    services.push(Service::from_child(child, log));
     let mut service = Service::start_with_input(
         root,
         SERVICE.executable,
-        &["serve", &guest_binder.to_string(), &context, &source],
+        &["serve", &guest_binder.to_string(), &context],
         SERVICE.name,
         1000,
         None,
         &[],
-        input,
+        Stdio::from(std::os::fd::OwnedFd::from(guest_sock)),
     )?;
     service.wait_text(&format!("guest_binder_registered={HAL}"))?;
-    println!(
-        "GUEST_VIBRATOR_READY=PASS pid={} sid={context} source={source}",
-        service.pid()
-    );
     services.push(service);
     Ok(())
 }
