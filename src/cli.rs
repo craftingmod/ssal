@@ -39,6 +39,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "Create a profile with independent userdata",
     ),
     (
+        "config",
+        "PROFILE_NAME KEY [VALUE]",
+        "Get or set a profile configuration value",
+    ),
+    (
         "remove",
         "PROFILE_NAME",
         "Permanently delete a profile and its userdata",
@@ -229,6 +234,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
     let (minimum, maximum) = match *command {
         "doctor" | "stop" => (0, 1),
         "create" => (1, 2),
+        "config" => (2, 3),
         "add" => (2, 2),
         "status" | "logs" | "logcat" | "return" | "stop-for-restart" => (0, 0),
         _ => (1, 1),
@@ -258,10 +264,12 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
             return Err(format!("allow: invalid package name '{name}'"));
         }
     } else {
-        for name in operands
-            .iter()
-            .take(if *command == "add" { 1 } else { operands.len() })
-        {
+        let check_count = match *command {
+            "add" => 1,
+            "config" => 2,
+            _ => operands.len(),
+        };
+        for name in operands.iter().take(check_count) {
             if !valid_image_name(name) {
                 return Err(format!("{command}: invalid name '{name}' (expected 1-64 ASCII letters, digits, '_' or '-')"));
             }
@@ -280,6 +288,8 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
         native_sepolicy,
         permissive,
         audit,
+        config_key: None,
+        config_value: None,
     };
     let mut path = None;
     match *command {
@@ -290,6 +300,11 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
         "create" | "switch" => {
             request.image_name = Some(operands[0].clone());
             request.profile_name = operands.get(1).cloned();
+        }
+        "config" => {
+            request.profile_name = Some(operands[0].clone());
+            request.config_key = Some(operands[1].clone());
+            request.config_value = operands.get(2).cloned();
         }
         _ => request.profile_name = operands.first().cloned(),
     }
@@ -439,6 +454,7 @@ mod tests {
             let args = match *command {
                 "add" => vec![*command, "image", "/tmp/image.img"],
                 "allow" => vec![*command, "alyac.android.ssalsurface"],
+                "config" => vec![*command, "profile1", "microg", "true"],
                 "create" | "switch" => vec![*command, "image"],
                 "status" | "logs" | "logcat" | "return" | "stop-for-restart" => vec![*command],
                 _ => vec![*command, "profile1"],
@@ -453,5 +469,27 @@ mod tests {
             parse_words(&["--lock-probe-child"]),
             Ok(Action::Probe)
         ));
+    }
+
+    #[test]
+    fn config_parses_get_and_set() {
+        let Action::Request(get_req, None) =
+            parse_words(&["config", "profile1", "microg"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(get_req.command, "config");
+        assert_eq!(get_req.profile_name.as_deref(), Some("profile1"));
+        assert_eq!(get_req.config_key.as_deref(), Some("microg"));
+        assert_eq!(get_req.config_value, None);
+
+        let Action::Request(set_req, None) =
+            parse_words(&["config", "profile1", "microg", "true"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(set_req.config_value.as_deref(), Some("true"));
+        assert!(parse_words(&["config", "profile1"]).is_err());
+        assert!(parse_words(&["config", "profile1", "microg", "true", "extra"]).is_err());
     }
 }

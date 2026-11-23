@@ -27,3 +27,4 @@ sha2 = "0.11.1"
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 rsproperties = { version = "=0.7.0", features = ["builder", "strict-file-validation"] }
 prost = "0.14"
+ureq = { version = "2", default-features = false, features = ["tls"] }

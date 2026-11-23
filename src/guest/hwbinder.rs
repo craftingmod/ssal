@@ -130,6 +130,8 @@ fn register_presenter_pair() -> Option<OwnedFd> {
         native_sepolicy: false,
         permissive: false,
         audit: false,
+        config_key: None,
+        config_value: None,
     };
     if let Err(e) = ssal::unix::send(&mut stream, &req, Some(daemon_fd.as_raw_fd())) {
         eprintln!("GUEST_VIRTUAL_COMPOSER_PRESENTER=WARN ssald_send_err={e}");

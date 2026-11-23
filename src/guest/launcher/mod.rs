@@ -201,6 +201,8 @@ fn spawn_input_accept_relay(listener: OwnedFd) {
                     native_sepolicy: false,
                     permissive: false,
                     audit: false,
+                    config_key: None,
+                    config_value: None,
                 };
                 if let Err(e) = ssal::unix::send(&mut stream, &req, Some(peer_fd.as_raw_fd())) {
                     eprintln!("GUEST_INPUT_INJECTOR=WARN ssald_send_err={e}");

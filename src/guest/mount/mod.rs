@@ -491,6 +491,7 @@ pub(super) fn verify(
             &root,
             false,
         )?;
+        crate::guest::compat::microg::apply(&mut mounts, &root, profile_dir, policy.as_ref())?;
         crate::guest::compat::patches::code_bridges(&mut mounts, &root, &patch_dir)?;
         println!("guest stage: APEX preparation");
         apex::prepare(

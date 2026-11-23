@@ -13,7 +13,7 @@ pub mod native;
 pub mod runtime;
 mod symbols;
 
-const VERSION: u32 = 89;
+const VERSION: u32 = 90;
 
 const HOST_MLS_ATTRIBUTES: &[&str] = &[
     "mlstrustedsubject",
@@ -1476,6 +1476,19 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
                 );
                 plan.rules.insert(rule);
             }
+            // App RenderThread (including gmscore_app) traverses Host /vendor directories to load SP-HALs.
+            for permission in ["search", "getattr"] {
+                let rule = format!("allow {appdomain} vendor_file dir {{ {permission} }}");
+                if plan.rules.insert(rule.clone()) {
+                    native::record(
+                        &mut native_rules,
+                        rule,
+                        1,
+                        1,
+                        &[appdomain, "vendor_file", "dir", permission],
+                    );
+                }
+            }
             // Buffer release/present sync_file FDs from hal_graphics_composer_default are passed to apps via SurfaceFlinger.
             // Apps carry per-user MCS categories (e.g. s0:c512,c768), so the composer domain must be mlstrustedobject
             // to satisfy Host mlsconstrain on fd { use }.
@@ -2863,6 +2876,25 @@ mod tests {
         assert!(plan.native_rules.contains_key(expected_mls));
         assert!(plan.rules.contains(expected_av));
         assert!(plan.native_rules.contains_key(expected_av));
+        Ok(())
+    }
+
+    #[test]
+    fn appdomain_can_search_vendor_file_dirs() -> io::Result<()> {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "system/etc/selinux/plat_sepolicy.cil".into(),
+            "(type gmscore_app) (type vendor_file) (type binder_device) (typeattribute appdomain) (typeattributeset appdomain (gmscore_app)) (allow appdomain binder_device (chr_file (read)))".into(),
+        );
+        let plan = generate("p0002", &files)?;
+        for permission in ["search", "getattr"] {
+            let expected = format!("allow ssal_p0002_appdomain vendor_file dir {{ {permission} }}");
+            assert!(plan.rules.contains(&expected), "missing rule: {expected}");
+            assert!(
+                plan.native_rules.contains_key(&expected),
+                "missing native rule: {expected}"
+            );
+        }
         Ok(())
     }
 }

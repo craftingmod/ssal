@@ -94,6 +94,61 @@ pub(super) fn profile_list(root: &Path) -> io::Result<String> {
         names.join("\n")
     })
 }
+pub(super) fn configure_profile(
+    root: &Path,
+    name: &str,
+    key: &str,
+    value: Option<&str>,
+) -> io::Result<String> {
+    if !valid_image_name(name) || !valid_image_name(key) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid profile or config key",
+        ));
+    }
+    let path = root.join("guests").join(name);
+    let profile_path = path.join("profile.json");
+    if !fs::symlink_metadata(&path)?.is_dir() || !fs::symlink_metadata(&profile_path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a profile directory",
+        ));
+    }
+    let mut profile: serde_json::Value = serde_json::from_slice(&fs::read(&profile_path)?)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    match key {
+        "microg" => match value {
+            None => {
+                let enabled = profile
+                    .get("microg")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                Ok(format!("{name} microg = {enabled}"))
+            }
+            Some(raw) => {
+                let enabled = match raw {
+                    "true" => true,
+                    "false" => false,
+                    _ => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "invalid boolean value for microg (expected true or false)",
+                        ));
+                    }
+                };
+                profile["microg"] = serde_json::Value::Bool(enabled);
+                atomic(&profile_path, &serde_json::to_vec_pretty(&profile)?)?;
+                File::open(&path)?.sync_all()?;
+                Ok(format!("set {name} microg = {enabled}"))
+            }
+        },
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("unknown config key '{key}' (supported: microg)"),
+        )),
+    }
+}
+
 pub(super) fn remove_profile(root: &Path, name: &str) -> io::Result<()> {
     if !valid_image_name(name) {
         return Err(io::Error::new(
@@ -196,6 +251,36 @@ mod tests {
         assert!(root.join("images/id-1/system.img").exists());
         assert!(remove_profile(&root, "profile1").is_err());
         assert!(remove_profile(&root, "../images").is_err());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn configure_profile_reads_and_updates_microg() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "ssal-config-test-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        fs::create_dir_all(root.join("guests/profile1"))?;
+        fs::write(
+            root.join("guests/profile1/profile.json"),
+            br#"{"version":3,"name":"profile1"}"#,
+        )?;
+        assert_eq!(
+            configure_profile(&root, "profile1", "microg", None)?,
+            "profile1 microg = false"
+        );
+        assert_eq!(
+            configure_profile(&root, "profile1", "microg", Some("true"))?,
+            "set profile1 microg = true"
+        );
+        assert_eq!(
+            configure_profile(&root, "profile1", "microg", None)?,
+            "profile1 microg = true"
+        );
+        assert!(configure_profile(&root, "profile1", "microg", Some("yes")).is_err());
+        assert!(configure_profile(&root, "profile1", "unknown", Some("true")).is_err());
         fs::remove_dir_all(root)?;
         Ok(())
     }

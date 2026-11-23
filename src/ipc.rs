@@ -20,6 +20,10 @@ pub struct Request {
     pub permissive: bool,
     #[serde(default)]
     pub audit: bool,
+    #[serde(default)]
+    pub config_key: Option<String>,
+    #[serde(default)]
+    pub config_value: Option<String>,
 }
 
 pub fn valid_image_name(name: &str) -> bool {

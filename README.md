@@ -135,6 +135,15 @@ ssal stop profile1
 
 May have Guest profile1 stop failed, then just hard reboot host os.
 
+## GMS
+
+MicroG is supported by
+
+```sh
+ssal config <Profile> microg true
+ssal prepare <Profile>
+```
+
 ## Limitation
 Only tested on `Lenovo Y702` with `ZYU 17.0.313`. No guaranteed to work for other devices.
 
