@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -47,6 +48,7 @@ constexpr uint32_t kReleaseVersion = 2;
 constexpr uint32_t kReleaseMagic = 0x534c5253; // SRLS
 constexpr uint32_t kTouchMagic = 0x53544348; // 'STCH'
 constexpr uint32_t kDisplayMagic = 0x53444953; // SDIS
+constexpr uint32_t kVsyncMagic = 0x59535653; // SVSY
 constexpr uint32_t kKeyMagic = 0x534B4559; // 'SKEY'
 constexpr uint32_t kTouchVersion = 1;
 constexpr uint32_t kMaxTouchPointers = 10;
@@ -54,6 +56,13 @@ constexpr size_t kMaxScmFds = 32;
 constexpr size_t kMaxInts = 256;
 constexpr int32_t kCreateFromHandleMethodRegister = 1;
 constexpr int32_t kCreateFromHandleMethodClone = 2;
+constexpr char kFrameLatencyTag[] = "SsalFrameLatency";
+
+long long monotonic_ns() {
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1'000'000'000LL + now.tv_nsec;
+}
 
 struct TouchPointer {
     int32_t id;
@@ -213,6 +222,7 @@ struct NativePresenter {
         NativePresenter& owner;
         uint64_t epoch;
         uint64_t seq;
+        long long received_ns = 0;
 
         Frame(PresenterPacketHeader header, Buffer buffer, int fence, NativePresenter& owner,
               uint64_t epoch, uint64_t seq)
@@ -239,6 +249,18 @@ struct NativePresenter {
     };
     static_assert(sizeof(DisplayInfo) == 20);
 
+    struct VsyncAnchor {
+        uint32_t magic;
+        uint32_t refresh_mhz;
+        int64_t expected_present_ns;
+    };
+    static_assert(sizeof(VsyncAnchor) == 16);
+
+    struct DisplayTiming {
+        DisplayInfo mode;
+        VsyncAnchor anchor;
+    };
+
     struct Input {
         TouchPacketHeader header;
         TouchPointer pointers[kMaxTouchPointers];
@@ -251,6 +273,8 @@ struct NativePresenter {
                   sizeof(TouchPacketHeader) + kMaxTouchPointers * sizeof(TouchPointer));
 
     std::string socket_addr;
+    const bool trace_frames = __android_log_is_loggable(ANDROID_LOG_DEBUG, kFrameLatencyTag,
+                                                        ANDROID_LOG_INFO);
     CreateFromHandleFn create_from_handle = nullptr;
     std::atomic<bool> running{true};
     const int wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -264,7 +288,7 @@ struct NativePresenter {
     std::condition_variable close_cv;
     bool fenced_peer = false;
     bool release_drained = false;
-    std::optional<DisplayInfo> display_info;
+    std::optional<DisplayTiming> display_info;
     uint64_t display_revision = 0;
     std::atomic<bool> replay_requested{false};
 
@@ -287,6 +311,15 @@ struct NativePresenter {
     EGLConfig egl_config = nullptr;
     EGLContext egl_context = EGL_NO_CONTEXT;
     EGLSurface egl_surface = EGL_NO_SURFACE;
+    struct PresentSample {
+        unsigned long long epoch;
+        unsigned long long seq;
+        EGLuint64KHR frame_id;
+        long long swap_end_ns;
+    };
+    std::deque<PresentSample> present_samples;
+    PFNEGLGETNEXTFRAMEIDANDROIDPROC next_frame_id = nullptr;
+    PFNEGLGETFRAMETIMESTAMPSANDROIDPROC frame_timestamps = nullptr;
     GLuint gl_program = 0;
     GLint gl_tex_loc = -1;
     PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC pfn_eglGetNativeClientBufferANDROID = nullptr;
@@ -509,11 +542,47 @@ struct NativePresenter {
     }
 
     void destroy_egl_surface() {
+        present_samples.clear();
+        next_frame_id = nullptr;
+        frame_timestamps = nullptr;
         if (egl_display != EGL_NO_DISPLAY && egl_surface != EGL_NO_SURFACE) {
             clear_textures();
             eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
             eglDestroySurface(egl_display, egl_surface);
             egl_surface = EGL_NO_SURFACE;
+        }
+    }
+
+    void enable_present_timestamps() {
+        const auto supported = reinterpret_cast<PFNEGLGETFRAMETIMESTAMPSUPPORTEDANDROIDPROC>(
+            eglGetProcAddress("eglGetFrameTimestampSupportedANDROID"));
+        const auto get_id = reinterpret_cast<PFNEGLGETNEXTFRAMEIDANDROIDPROC>(
+            eglGetProcAddress("eglGetNextFrameIdANDROID"));
+        const auto get_times = reinterpret_cast<PFNEGLGETFRAMETIMESTAMPSANDROIDPROC>(
+            eglGetProcAddress("eglGetFrameTimestampsANDROID"));
+        if (supported && get_id && get_times &&
+            supported(egl_display, egl_surface, EGL_DISPLAY_PRESENT_TIME_ANDROID) &&
+            eglSurfaceAttrib(egl_display, egl_surface, EGL_TIMESTAMPS_ANDROID, EGL_TRUE)) {
+            next_frame_id = get_id;
+            frame_timestamps = get_times;
+        }
+        __android_log_print(ANDROID_LOG_DEBUG, kFrameLatencyTag, "presentSupported %d",
+                            frame_timestamps != nullptr);
+    }
+
+    void collect_present_timestamps() {
+        const EGLint name = EGL_DISPLAY_PRESENT_TIME_ANDROID;
+        const long long now = monotonic_ns();
+        for (auto it = present_samples.begin(); it != present_samples.end();) {
+            EGLnsecsANDROID present_ns = EGL_TIMESTAMP_INVALID_ANDROID;
+            if (frame_timestamps(egl_display, egl_surface, it->frame_id, 1, &name, &present_ns) &&
+                present_ns == EGL_TIMESTAMP_PENDING_ANDROID && now - it->swap_end_ns < 500'000'000) {
+                ++it;
+                continue;
+            }
+            __android_log_print(ANDROID_LOG_DEBUG, kFrameLatencyTag, "present %llu %llu %lld",
+                                it->epoch, it->seq, static_cast<long long>(present_ns));
+            it = present_samples.erase(it);
         }
     }
 
@@ -557,6 +626,7 @@ struct NativePresenter {
                 if (egl_surface != EGL_NO_SURFACE &&
                     eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context)) {
                     LOGI("Created EGLWindowSurface %dx%d", width, height);
+                    if (trace_frames) enable_present_timestamps();
                     supports_release.store(create_sync && destroy_sync && dup_native_fence,
                                            std::memory_order_release);
                     replay_requested.store(true, std::memory_order_release);
@@ -581,11 +651,19 @@ struct NativePresenter {
         uint64_t generation = 0;
         std::unique_lock<std::mutex> lock(render_mutex);
         while (!render_stopping.load(std::memory_order_acquire)) {
-            render_cv.wait(lock, [&] {
+            const auto ready = [&] {
                 return render_stopping.load(std::memory_order_acquire) ||
                     surface_request != surface_applied || generation != connection_generation ||
                     (egl_surface != EGL_NO_SURFACE && mailbox);
-            });
+            };
+            if (present_samples.empty()) {
+                render_cv.wait(lock, ready);
+            } else if (!render_cv.wait_for(lock, std::chrono::milliseconds(8), ready)) {
+                lock.unlock();
+                collect_present_timestamps();
+                lock.lock();
+                continue;
+            }
             if (render_stopping.load(std::memory_order_acquire)) break;
             if (surface_request != surface_applied) {
                 const auto request = surface_request;
@@ -610,6 +688,7 @@ struct NativePresenter {
             lock.unlock();
             draw_frame(*frame);
             frame.reset();
+            if (!present_samples.empty()) collect_present_timestamps();
             lock.lock();
         }
         lock.unlock();
@@ -823,6 +902,7 @@ struct NativePresenter {
 
     void draw_frame(Frame& frame) {
         const auto& hdr = frame.header;
+        const long long draw_ns = frame.received_ns ? monotonic_ns() : 0;
         if (surface_width <= 0 || surface_height <= 0 || !ensure_gl_resources()) return;
         if (frame.fence >= 0 && create_sync && wait_sync && destroy_sync) {
             const EGLint attrs[] = {
@@ -875,8 +955,24 @@ struct NativePresenter {
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         if (seq) export_release(frame, seq);
 
+        EGLuint64KHR frame_id = 0;
+        const bool track_present = draw_ns && seq && next_frame_id &&
+            next_frame_id(egl_display, egl_surface, &frame_id);
+        const long long swap_begin_ns = draw_ns ? monotonic_ns() : 0;
         if (!eglSwapBuffers(egl_display, egl_surface)) {
             LOGE("eglSwapBuffers failed: 0x%x", eglGetError());
+            return;
+        }
+        if (draw_ns && seq) {
+            const long long swap_end_ns = monotonic_ns();
+            const auto epoch_key = static_cast<unsigned long long>(frame.epoch);
+            const auto seq_key = static_cast<unsigned long long>(seq);
+            __android_log_print(ANDROID_LOG_DEBUG, kFrameLatencyTag,
+                                "frame %llu %llu %lld %lld %lld %lld", epoch_key, seq_key,
+                                frame.received_ns, draw_ns, swap_begin_ns, swap_end_ns);
+            if (track_present && present_samples.size() < 32) {
+                present_samples.push_back({epoch_key, seq_key, frame_id, swap_end_ns});
+            }
         }
     }
 
@@ -922,10 +1018,14 @@ struct NativePresenter {
         return sendmsg(sock, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
     }
 
-    void set_display_info(uint32_t width, uint32_t height, uint32_t refresh_mhz) {
+    void set_display_info(uint32_t width, uint32_t height, uint32_t refresh_mhz,
+                          int64_t expected_present_ns) {
         if (!width || !height || !refresh_mhz) return;
         std::lock_guard<std::mutex> lock(input_mutex);
-        display_info = DisplayInfo{kDisplayMagic, kPacketVersion, width, height, refresh_mhz};
+        display_info = DisplayTiming{
+            {kDisplayMagic, kPacketVersion, width, height, refresh_mhz},
+            {kVsyncMagic, refresh_mhz, expected_present_ns},
+        };
         ++display_revision;
         wake_receiver();
     }
@@ -1053,7 +1153,7 @@ struct NativePresenter {
         std::unique_ptr<Completion> completion;
         uint64_t sent_display_revision = 0;
         while (running.load(std::memory_order_acquire)) {
-            std::optional<DisplayInfo> display;
+            std::optional<DisplayTiming> display;
             uint64_t revision = 0;
             bool quiesce = false;
             {
@@ -1120,7 +1220,9 @@ struct NativePresenter {
                 }
             }
             if ((events[0].revents & POLLOUT) && display &&
-                send(sock, &*display, sizeof(DisplayInfo), MSG_DONTWAIT | MSG_NOSIGNAL) >= 0) {
+                send(sock, &display->mode, sizeof(DisplayInfo), MSG_DONTWAIT | MSG_NOSIGNAL) >= 0 &&
+                (display->anchor.expected_present_ns <= 0 ||
+                 send(sock, &display->anchor, sizeof(VsyncAnchor), MSG_DONTWAIT | MSG_NOSIGNAL) >= 0)) {
                 sent_display_revision = revision;
             }
             if ((events[0].revents & POLLOUT) && replay && (!announce || release_announced) &&
@@ -1168,6 +1270,7 @@ struct NativePresenter {
                 LOGW("recvmsg failed: errno=%d", errno);
                 break;
             }
+            const long long received_ns = trace_frames ? monotonic_ns() : 0;
             std::vector<int> fds;
             for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
                  cmsg != nullptr;
@@ -1232,6 +1335,7 @@ struct NativePresenter {
                 if (seq) queue_release(peer_epoch, hdr.slot, seq, -1);
                 continue;
             }
+            frame->received_ns = received_ns;
             pending.reset();
             if (frame->fence >= 0 && !render_stopping.load(std::memory_order_acquire)) {
                 std::unique_ptr<Frame> dropped;
@@ -1321,10 +1425,11 @@ Java_alyac_android_ssalsurface_NativePresenter_nativeSetSurface(
 
 JNIEXPORT void JNICALL
 Java_alyac_android_ssalsurface_NativePresenter_nativeSetDisplayInfo(
-    JNIEnv* /* env */, jobject /* thiz */, jlong handle, jint width, jint height, jint refresh_mhz) {
+    JNIEnv* /* env */, jobject /* thiz */, jlong handle, jint width, jint height, jint refresh_mhz,
+    jlong expected_present_ns) {
     auto* presenter = reinterpret_cast<NativePresenter*>(handle);
     if (presenter && width > 0 && height > 0 && refresh_mhz > 0) {
-        presenter->set_display_info(width, height, refresh_mhz);
+        presenter->set_display_info(width, height, refresh_mhz, expected_present_ns);
     }
 }
 

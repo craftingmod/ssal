@@ -4,6 +4,7 @@ import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.IBinder;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyEvent;
@@ -27,6 +28,7 @@ public final class InputInjector {
     private static final int POINTER_BYTES = 16;
     private static final int MAX_POINTERS = 10;
     private static final int INJECT_INPUT_EVENT_MODE_ASYNC = 0;
+    private static final String TOUCH_LATENCY_TAG = "SsalTouchLatency";
 
     private static boolean readPacket(DataInputStream in, byte[] buf, ByteBuffer bb) {
         try {
@@ -97,6 +99,7 @@ public final class InputInjector {
         long touchTimeOffsetMs = 0L;
         boolean hasTouchTimeOffset = false;
         long lastTouchEventTime = 0L;
+        boolean measureTouch = false;
 
         try (LocalSocket sock = new LocalSocket(LocalSocket.SOCKET_STREAM)) {
             sock.connect(new LocalSocketAddress(
@@ -146,6 +149,7 @@ public final class InputInjector {
 
                 int masked = action & MotionEvent.ACTION_MASK;
                 if (masked == MotionEvent.ACTION_DOWN) {
+                    measureTouch = Log.isLoggable(TOUCH_LATENCY_TAG, Log.DEBUG);
                     if (!isGuestInteractive(getService, powerAsInterface, powerState)) {
                         injectWakeupKey(inputManager, injectInputEvent);
                     }
@@ -186,7 +190,17 @@ public final class InputInjector {
                         0
                 );
                 try {
-                    injectInputEvent.invoke(inputManager, ev, INJECT_INPUT_EVENT_MODE_ASYNC);
+                    if (measureTouch && masked == MotionEvent.ACTION_MOVE) {
+                        long startNs = SystemClock.elapsedRealtimeNanos();
+                        boolean accepted = (boolean) injectInputEvent.invoke(
+                                inputManager, ev, INJECT_INPUT_EVENT_MODE_ASYNC);
+                        long endNs = SystemClock.elapsedRealtimeNanos();
+                        System.err.println("SsalTouchLatency: inject " + downTime + " " + eventTime + " "
+                                + guestDownTime + " " + guestEventTime + " " + startNs + " "
+                                + endNs + " " + (accepted ? 1 : 0));
+                    } else {
+                        injectInputEvent.invoke(inputManager, ev, INJECT_INPUT_EVENT_MODE_ASYNC);
+                    }
                 } finally {
                     ev.recycle();
                 }

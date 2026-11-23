@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">SsalSurface</string>
+    <string name="touch_latency_instructions">Drag across this screen to measure touch latency.</string>
 </resources>

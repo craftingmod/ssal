@@ -11,8 +11,8 @@ internal class NativePresenter(socketAddr: String) {
         }
     }
 
-    fun setDisplayInfo(width: Int, height: Int, refreshMilliHz: Int) {
-        if (handle != 0L) nativeSetDisplayInfo(handle, width, height, refreshMilliHz)
+    fun setDisplayInfo(width: Int, height: Int, refreshMilliHz: Int, expectedPresentNs: Long) {
+        if (handle != 0L) nativeSetDisplayInfo(handle, width, height, refreshMilliHz, expectedPresentNs)
     }
 
     fun sendTouch(
@@ -55,7 +55,9 @@ internal class NativePresenter(socketAddr: String) {
 
     private external fun nativeCreate(socketAddr: String): Long
     private external fun nativeSetSurface(handle: Long, surface: Surface?, width: Int, height: Int)
-    private external fun nativeSetDisplayInfo(handle: Long, width: Int, height: Int, refreshMilliHz: Int)
+    private external fun nativeSetDisplayInfo(
+        handle: Long, width: Int, height: Int, refreshMilliHz: Int, expectedPresentNs: Long,
+    )
     private external fun nativeSendTouch(
         handle: Long,
         action: Int,

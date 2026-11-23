@@ -17,10 +17,12 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.os.Looper
 import android.util.Log
+import android.view.Choreographer
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.WindowManager
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
@@ -29,6 +31,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import java.io.IOException
 import kotlin.math.roundToInt
+
+private const val TOUCH_LATENCY_TAG = "SsalTouchLatency"
+private const val FRAME_LATENCY_TAG = "SsalFrameLatency"
 
 class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var surfaceHolder: SurfaceHolder
@@ -62,6 +67,18 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private val touchPressures = FloatArray(10)
     private var activeTouch = false
     private var lastTouchDownTime = 0L
+    private var measureTouch = false
+    private var measureTap = false
+    private val vsyncHandler = Handler(Looper.getMainLooper())
+    private val vsyncCallback: Choreographer.VsyncCallback = Choreographer.VsyncCallback { frame ->
+        if (resumed) {
+            reportDisplay(frame.preferredFrameTimeline.expectedPresentationTimeNanos)
+            vsyncHandler.postDelayed(sampleVsync, 500L)
+        }
+    }
+    private val sampleVsync: Runnable = Runnable {
+        Choreographer.getInstance().postVsyncCallback(vsyncCallback)
+    }
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
         override fun onDisplayRemoved(displayId: Int) {}
@@ -70,12 +87,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun reportDisplay() {
+    private fun reportDisplay(expectedPresentNs: Long = 0L) {
         val mode = display?.mode ?: return
         nativePresenter?.setDisplayInfo(
             mode.physicalWidth,
             mode.physicalHeight,
             (mode.refreshRate * 1000).roundToInt(),
+            expectedPresentNs,
         )
     }
 
@@ -99,6 +117,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        measureTap = Log.isLoggable(FRAME_LATENCY_TAG, Log.DEBUG)
+        if (measureTap) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
         setContentView(R.layout.activity_main)
         hideSystemBars()
@@ -154,6 +174,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         hideSystemBars()
         inbox?.let(::watchFrames)
         reportDisplay()
+        if (nativePresenter != null) sampleVsync.run()
         nativePresenter?.sendKey(KeyEvent.KEYCODE_WAKEUP, SystemClock.uptimeMillis())
         updateCanvas()
     }
@@ -161,6 +182,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onPause() {
         cancelActiveTouch()
         resumed = false
+        vsyncHandler.removeCallbacks(sampleVsync)
+        Choreographer.getInstance().removeVsyncCallback(vsyncCallback)
         nativePresenter?.sendKey(KeyEvent.KEYCODE_SLEEP, SystemClock.uptimeMillis())
         canvasReady = false
         observer?.stopWatching()
@@ -277,6 +300,16 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun handleTouch(event: MotionEvent): Boolean {
+        val masked = event.actionMasked
+        val tapNs = if (measureTap && masked == MotionEvent.ACTION_DOWN) System.nanoTime() else 0L
+        if (masked == MotionEvent.ACTION_DOWN) {
+            measureTouch = Log.isLoggable(TOUCH_LATENCY_TAG, Log.DEBUG)
+        }
+        val receivedNs = if (measureTouch && masked == MotionEvent.ACTION_MOVE) {
+            SystemClock.elapsedRealtimeNanos()
+        } else {
+            0L
+        }
         val presenter = nativePresenter ?: return false
         if (!resumed || !surfaceReady) return false
         val count = event.pointerCount.coerceAtMost(touchIds.size)
@@ -287,7 +320,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             touchYs[i] = event.getY(i)
             touchPressures[i] = event.getPressure(i)
         }
-        val masked = event.actionMasked
         activeTouch = masked != MotionEvent.ACTION_UP && masked != MotionEvent.ACTION_CANCEL
         lastTouchDownTime = event.downTime
         presenter.sendTouch(
@@ -300,6 +332,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             touchYs,
             touchPressures,
         )
+        if (receivedNs != 0L) {
+            Log.d(TOUCH_LATENCY_TAG, "host ${event.downTime} ${event.eventTime} $receivedNs")
+        }
+        if (tapNs != 0L) Log.d(FRAME_LATENCY_TAG, "hostTap $tapNs")
         return true
     }
 

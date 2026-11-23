@@ -14,6 +14,8 @@ const PACKET_VERSION: u32 = 1;
 const DEFAULT_SOCKET: &str = "@ssal-virtual-composer-presenter";
 const MAX_SCM_FDS: usize = 32;
 const DISPLAY_MAGIC: u32 = 0x5344_4953; // 'SDIS'
+const VSYNC_MAGIC: [u8; 4] = *b"SVSY";
+pub const VSYNC_ANCHOR_TTL_NS: i64 = 2_000_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DisplayMode {
@@ -35,6 +37,7 @@ impl Default for DisplayMode {
 struct DisplayModes {
     config_id: i32,
     active: DisplayMode,
+    anchor_ns: Option<i64>,
     listeners: Vec<SyncSender<()>>,
 }
 
@@ -45,8 +48,16 @@ impl DisplayModes {
         }
         self.config_id += 1;
         self.active = mode;
+        self.anchor_ns = None;
         self.listeners
             .retain(|listener| listener.try_send(()) != Err(TrySendError::Disconnected(())));
+    }
+
+    fn accept_anchor(&mut self, period_ns: i32, anchor_ns: i64) {
+        // Let the scheduled tick finish before the timer reads the new anchor.
+        if self.active.period_ns == period_ns && Some(anchor_ns) > self.anchor_ns {
+            self.anchor_ns = Some(anchor_ns);
+        }
     }
 }
 
@@ -129,6 +140,7 @@ impl PresenterBridge {
         let display_modes = Arc::new(Mutex::new(DisplayModes {
             config_id: 0,
             active: DisplayMode::default(),
+            anchor_ns: None,
             listeners: Vec::new(),
         }));
         let releases = Arc::new(Mutex::new(None));
@@ -206,6 +218,11 @@ impl PresenterBridge {
     pub fn display_config(&self) -> (i32, DisplayMode) {
         let modes = self.display_modes.lock().unwrap();
         (modes.config_id, modes.active)
+    }
+
+    pub fn vsync_timing(&self) -> (i32, DisplayMode, Option<i64>) {
+        let modes = self.display_modes.lock().unwrap();
+        (modes.config_id, modes.active, modes.anchor_ns)
     }
 
     pub fn subscribe_display_changes(&self, sender: SyncSender<()>) {
@@ -356,7 +373,10 @@ fn present_slot_inner(
 
     let ints_slice: &[i32] = if send_handle { &cached.ints } else { &[] };
     match send_packet(peer_fd.as_raw_fd(), &header, seq, ints_slice, &fds_to_send) {
-        Ok(()) => {
+        Ok(send_ns) => {
+            if let Some(send_ns) = send_ns {
+                eprintln!("SsalFrameLatency: guestFrame {seq} {send_ns}");
+            }
             if send_handle {
                 cached.sent_generation = peer_gen;
             }
@@ -388,7 +408,7 @@ fn send_packet(
     seq: u64,
     ints: &[i32],
     fds: &[RawFd],
-) -> Result<(), i32> {
+) -> Result<Option<i64>, i32> {
     let seq_bytes = seq.to_le_bytes();
     let mut iov = [
         libc::iovec {
@@ -432,14 +452,28 @@ fn send_packet(
         }
     }
 
+    let send_ns = (seq != 0 && trace_frames()).then(crate::monotonic_ns);
     let sent = unsafe { libc::sendmsg(sock_fd, &msg, libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT) };
     if sent < 0 {
         Err(std::io::Error::last_os_error()
             .raw_os_error()
             .unwrap_or(libc::EIO))
     } else {
-        Ok(())
+        Ok(send_ns)
     }
+}
+
+fn trace_frames() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let mut value = [0u8; libc::PROP_VALUE_MAX as usize];
+        let len = unsafe {
+            libc::__system_property_get(c"log.tag.SsalFrameLatency".as_ptr(), value.as_mut_ptr().cast())
+        };
+        len == 5 && value[..5] == *b"DEBUG"
+    }
+    #[cfg(not(target_os = "android"))]
+    false
 }
 
 fn bind_unix_seqpacket(addr: &str) -> Option<OwnedFd> {
@@ -646,6 +680,13 @@ fn control_loop(
             display_modes.lock().unwrap().update(mode);
             continue;
         }
+        if let Some((period_ns, anchor_ns)) = parse_vsync_anchor(packet, crate::monotonic_ns()) {
+            display_modes.lock().unwrap().accept_anchor(period_ns, anchor_ns);
+            continue;
+        }
+        if matches!(packet, b"V" | b"Q") {
+            display_modes.lock().unwrap().anchor_ns = None;
+        }
         let mut last = last_frame.lock().unwrap();
         let mut guard = peer.lock().unwrap();
         let next_mode = match packet {
@@ -709,6 +750,7 @@ fn control_loop(
     }
     // Lost acknowledgements are never treated as proof that a GPU read completed.
     peer.lock().unwrap().mode = Mode::Disabled;
+    display_modes.lock().unwrap().anchor_ns = None;
 }
 
 fn finish_release(releases: &Mutex<Option<release::Tracker>>, seq: u64, slot: i32) {
@@ -735,12 +777,30 @@ fn parse_display_mode(packet: &[u8]) -> Option<DisplayMode> {
     {
         return None;
     }
-    let refresh = u32::from_le_bytes(*refresh);
-    (30_000..=240_000).contains(&refresh).then(|| DisplayMode {
+    Some(DisplayMode {
         width,
         height,
-        period_ns: ((1_000_000_000_000u64 + u64::from(refresh) / 2) / u64::from(refresh)) as i32,
+        period_ns: display_period_ns(u32::from_le_bytes(*refresh))?,
     })
+}
+
+fn display_period_ns(refresh_mhz: u32) -> Option<i32> {
+    (30_000..=240_000).contains(&refresh_mhz).then(|| {
+        let rate = u64::from(refresh_mhz);
+        ((1_000_000_000_000 + rate / 2) / rate) as i32
+    })
+}
+
+fn parse_vsync_anchor(packet: &[u8], now_ns: i64) -> Option<(i32, i64)> {
+    if packet.len() != 16 || !packet.starts_with(&VSYNC_MAGIC) {
+        return None;
+    }
+    let refresh = u32::from_le_bytes(packet[4..8].try_into().ok()?);
+    let ns = i64::from_le_bytes(packet[8..].try_into().ok()?);
+    if ns <= 0 || ns < now_ns - VSYNC_ANCHOR_TTL_NS || ns > now_ns + 250_000_000 {
+        return None;
+    }
+    Some((display_period_ns(refresh)?, ns))
 }
 
 #[cfg(test)]
@@ -766,11 +826,12 @@ mod tests {
     }
 
     #[test]
-    fn display_change_wakes_listener_without_blocking_or_repeating_configs() {
+    fn display_changes_wake_the_timer_without_interrupting_it_for_anchor_refreshes() {
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let mut modes = DisplayModes {
             config_id: 0,
             active: DisplayMode::default(),
+            anchor_ns: None,
             listeners: vec![sender],
         };
         modes.update(DisplayMode::default());
@@ -786,5 +847,30 @@ mod tests {
         assert_eq!(receiver.try_recv(), Ok(()));
         assert_eq!(modes.config_id, 2);
         assert_eq!(modes.active, mode);
+        modes.accept_anchor(mode.period_ns, 1_000_000_000);
+        modes.accept_anchor(mode.period_ns, 1_000_000_000 + i64::from(mode.period_ns));
+        assert_eq!(modes.anchor_ns, Some(1_016_666_667));
+        assert_eq!(receiver.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+        assert_eq!(modes.config_id, 2);
+        mode.period_ns = 8_333_333;
+        modes.update(mode);
+        assert_eq!(modes.anchor_ns, None);
+        assert_eq!(receiver.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn vsync_anchor_checks_the_packet_and_monotonic_time_window() {
+        let now = 3_000_000_000_i64;
+        let mut packet = [0; 16];
+        packet[..4].copy_from_slice(&VSYNC_MAGIC);
+        packet[4..8].copy_from_slice(&120_000_u32.to_le_bytes());
+        packet[8..].copy_from_slice(&now.to_le_bytes());
+        assert_eq!(parse_vsync_anchor(&packet, now), Some((8_333_333, now)));
+        assert_eq!(parse_vsync_anchor(&packet[..15], now), None);
+        assert_eq!(
+            parse_vsync_anchor(&packet, now + VSYNC_ANCHOR_TTL_NS + 1),
+            None,
+        );
+        assert_eq!(parse_vsync_anchor(&packet, now - 250_000_001), None);
     }
 }

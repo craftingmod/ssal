@@ -83,6 +83,12 @@ fn advance_vsync_deadline(deadline_ns: i64, now_ns: i64, period_ns: i64) -> (i64
     }
 }
 
+fn host_vsync_deadline(anchor_ns: i64, now_ns: i64, last_ns: i64, period_ns: i64) -> i64 {
+    // Re-anchoring must not emit a second tick next to the previous one.
+    let earliest_ns = (now_ns + 1).max(last_ns + period_ns / 2);
+    earliest_ns + (anchor_ns - earliest_ns).rem_euclid(period_ns)
+}
+
 fn service_error(code: i32) -> Status {
     Status::new_service_specific_error(code, None)
 }
@@ -169,7 +175,7 @@ impl VirtualComposerClient {
                 libc::setpriority(libc::PRIO_PROCESS, 0, -16);
             }
             let mut next_vsync_ns = None;
-            let mut logged_first_vsync = false;
+            let mut last_vsync_ns = 0;
             loop {
                 let (enabled, stopped) = {
                     let state = vsync.lock().unwrap();
@@ -178,11 +184,10 @@ impl VirtualComposerClient {
                 if stopped {
                     return;
                 }
-                let (config, mode) = presenter.display_config();
+                let (config, mode, anchor_ns) = presenter.vsync_timing();
                 if config != announced_config {
                     announced_config = config;
                     next_vsync_ns = None;
-                    println!("virtual_composer_host_mode config={config} {mode:?}");
                     if let Err(err) = callback.r#onHotplug(DISPLAY_ID, true) {
                         eprintln!(
                             "virtual_composer_mode_hotplug_err config={config} error={err:?}"
@@ -191,7 +196,6 @@ impl VirtualComposerClient {
                 }
                 if !enabled {
                     next_vsync_ns = None;
-                    logged_first_vsync = false;
                     if events.recv().is_err() {
                         return;
                     }
@@ -199,7 +203,13 @@ impl VirtualComposerClient {
                 }
                 let period_ns = i64::from(mode.period_ns.max(1));
                 let now_ns = monotonic_ns();
-                let deadline_ns = *next_vsync_ns.get_or_insert(now_ns.saturating_add(period_ns));
+                let host_anchor = anchor_ns
+                    .filter(|anchor| now_ns - anchor <= presenter::VSYNC_ANCHOR_TTL_NS);
+                let host_synced = host_anchor.is_some();
+                let deadline_ns = match host_anchor {
+                    Some(anchor) => host_vsync_deadline(anchor, now_ns, last_vsync_ns, period_ns),
+                    None => next_vsync_ns.unwrap_or(now_ns + period_ns),
+                };
                 let wait_ns = deadline_ns.saturating_sub(now_ns).max(0) as u64;
                 match events.recv_timeout(Duration::from_nanos(wait_ns)) {
                     Ok(()) => continue,
@@ -207,19 +217,16 @@ impl VirtualComposerClient {
                     Err(RecvTimeoutError::Timeout) => {}
                 }
                 let now_ns = monotonic_ns();
-                let (ts, next_ns) = advance_vsync_deadline(deadline_ns, now_ns, period_ns);
+                let (ts, next_ns) = if host_synced {
+                    let ts = deadline_ns + (now_ns - deadline_ns).max(0) / period_ns * period_ns;
+                    (ts, ts + period_ns)
+                } else {
+                    advance_vsync_deadline(deadline_ns, now_ns, period_ns)
+                };
                 next_vsync_ns = Some(next_ns);
                 if vsync.lock().unwrap().enabled && presenter.display_config().0 == config {
                     match callback.r#onVsync(DISPLAY_ID, ts, mode.period_ns) {
-                        Ok(()) => {
-                            if !logged_first_vsync {
-                                logged_first_vsync = true;
-                                println!(
-                                    "virtual_composer_on_vsync_sent display={} ts={} period_ns={}",
-                                    DISPLAY_ID, ts, mode.period_ns
-                                );
-                            }
-                        }
+                        Ok(()) => last_vsync_ns = ts,
                         Err(err) => {
                             eprintln!(
                                 "virtual_composer_on_vsync_err display={} period_ns={} error={:?}",
@@ -783,7 +790,7 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::advance_vsync_deadline;
+    use super::{advance_vsync_deadline, host_vsync_deadline};
 
     #[test]
     fn vsync_deadline_preserves_target_timestamp_within_one_period_jitter() {
@@ -796,5 +803,29 @@ mod tests {
         let (ts, next) = advance_vsync_deadline(deadline, deadline + period, period);
         assert_eq!(ts, deadline + period);
         assert_eq!(next, deadline + 2 * period);
+    }
+
+    #[test]
+    fn host_vsync_stays_on_the_host_grid_and_skips_ticks_too_close_to_the_last_one() {
+        let anchor = 1_000_000_000;
+        let period = 8_333_333;
+        let now = anchor + 3 * period + 100;
+        assert_eq!(
+            host_vsync_deadline(anchor, now, anchor, period),
+            anchor + 4 * period,
+        );
+        assert_eq!(
+            host_vsync_deadline(
+                anchor,
+                anchor + 4 * period - 100,
+                anchor + 4 * period - 200,
+                period,
+            ),
+            anchor + 5 * period,
+        );
+        assert_eq!(
+            host_vsync_deadline(anchor, anchor - 2 * period - 100, 0, period),
+            anchor - 2 * period,
+        );
     }
 }

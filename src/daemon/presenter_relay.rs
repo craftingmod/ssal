@@ -13,6 +13,7 @@ const TOUCH_MAGIC_LE: [u8; 4] = 0x53544348u32.to_le_bytes();
 const KEY_MAGIC_LE: [u8; 4] = 0x534B4559u32.to_le_bytes();
 const INPUT_HEADER_BYTES: usize = 32;
 const DISPLAY_MAGIC_LE: [u8; 4] = 0x5344_4953u32.to_le_bytes();
+const VSYNC_MAGIC_LE: [u8; 4] = *b"SVSY";
 const PRESENTER_HEADER_BYTES: usize = 40;
 const RELEASE_MAGIC: [u8; 4] = *b"SRLS";
 const MAX_TOUCH_PACKET_BYTES: usize = 512;
@@ -625,7 +626,8 @@ fn input_pump_loop(relay: RelayHandle) {
                 && (packet == b"Q"
                     || packet == b"R"
                     || packet == b"F"
-                    || (len == 20 && packet.starts_with(&DISPLAY_MAGIC_LE)));
+                    || (len == 20 && packet.starts_with(&DISPLAY_MAGIC_LE))
+                    || (len == 16 && packet.starts_with(&VSYNC_MAGIC_LE)));
             if release || control {
                 let composer = {
                     let composer = relay.composer_fd.lock().unwrap();
