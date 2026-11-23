@@ -46,7 +46,7 @@ use android::hardware::graphics::composer3::{
     VsyncPeriodChangeConstraints::VsyncPeriodChangeConstraints,
     VsyncPeriodChangeTimeline::VsyncPeriodChangeTimeline,
 };
-use rsbinder::{BinderResult, Interface, ParcelFileDescriptor, Status, Strong};
+use rsbinder::{BinderResult, Interface, ParcelFileDescriptor, Status, StatusCode, Strong};
 use ssal_binder_service::Result;
 use std::collections::BTreeMap;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -176,6 +176,7 @@ impl VirtualComposerClient {
             }
             let mut next_vsync_ns = None;
             let mut last_vsync_ns = 0;
+            let mut retry_vsync_at_ns = 0;
             loop {
                 let (enabled, stopped) = {
                     let state = vsync.lock().unwrap();
@@ -192,6 +193,9 @@ impl VirtualComposerClient {
                         eprintln!(
                             "virtual_composer_mode_hotplug_err config={config} error={err:?}"
                         );
+                        if err.transaction_error() == StatusCode::DeadObject {
+                            return;
+                        }
                     }
                 }
                 if !enabled {
@@ -210,7 +214,10 @@ impl VirtualComposerClient {
                     Some(anchor) => host_vsync_deadline(anchor, now_ns, last_vsync_ns, period_ns),
                     None => next_vsync_ns.unwrap_or(now_ns + period_ns),
                 };
-                let wait_ns = deadline_ns.saturating_sub(now_ns).max(0) as u64;
+                let wait_ns = deadline_ns
+                    .max(retry_vsync_at_ns)
+                    .saturating_sub(now_ns)
+                    .max(0) as u64;
                 match events.recv_timeout(Duration::from_nanos(wait_ns)) {
                     Ok(()) => continue,
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -226,12 +233,23 @@ impl VirtualComposerClient {
                 next_vsync_ns = Some(next_ns);
                 if vsync.lock().unwrap().enabled && presenter.display_config().0 == config {
                     match callback.r#onVsync(DISPLAY_ID, ts, mode.period_ns) {
-                        Ok(()) => last_vsync_ns = ts,
+                        Ok(()) => {
+                            last_vsync_ns = ts;
+                            retry_vsync_at_ns = 0;
+                        }
                         Err(err) => {
-                            eprintln!(
-                                "virtual_composer_on_vsync_err display={} period_ns={} error={:?}",
-                                DISPLAY_ID, mode.period_ns, err
-                            );
+                            let dead = err.transaction_error() == StatusCode::DeadObject;
+                            if retry_vsync_at_ns == 0 || dead {
+                                eprintln!(
+                                    "virtual_composer_on_vsync_err display={} period_ns={} error={:?}",
+                                    DISPLAY_ID, mode.period_ns, err
+                                );
+                            }
+                            if dead {
+                                return;
+                            }
+                            // A backed-up Binder receiver cannot use missed VSYNC ticks.
+                            retry_vsync_at_ns = monotonic_ns() + 1_000_000_000;
                         }
                     }
                 }

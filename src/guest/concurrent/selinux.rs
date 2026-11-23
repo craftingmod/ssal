@@ -298,8 +298,8 @@ pub(super) fn add_sensors_rules(
         for (target, class, perms) in [
             ("system_server", "fd", &["use"][..]),
             ("system_server_tmpfs", "file", &["read", "write", "map", "getattr"]),
-            ("ashmem_device", "chr_file", &["read", "write", "map", "getattr"]),
-            ("ashmem_libcutils_device", "chr_file", &["read", "write", "map", "getattr"]),
+            ("ashmem_device", "chr_file", &["read", "write", "map", "getattr", "ioctl"]),
+            ("ashmem_libcutils_device", "chr_file", &["read", "write", "map", "getattr", "ioctl"]),
         ] {
             if let Some(resolved) = plan.types.get(target).cloned() {
                 extra.push((resolved, class, perms));
@@ -320,6 +320,20 @@ pub(super) fn add_sensors_rules(
                 );
             }
             plan.rules.insert(rule);
+        }
+        for original in ["ashmem_device", "ashmem_libcutils_device"] {
+            if let Some(target) = plan.types.get(original) {
+                // FMQ validates the backing region using ASHMEM_GET_SIZE before mapping.
+                let rule = format!("allowxperm {domain} {target} chr_file ioctl 0x7704");
+                native::record(
+                    native_rules,
+                    rule.clone(),
+                    2,
+                    1,
+                    &[&domain, target, "chr_file", "ioctl", "0x7704"],
+                );
+                plan.rules.insert(format!("allowxperm {domain} {target} chr_file ioctl {{ 0x7704 }}"));
+            }
         }
     }
     Ok(())

@@ -48,11 +48,13 @@ struct FmqEvent {
     sensor_type: i32,
     payload_tag: i32,
     payload_pad: i32,
-    payload_value: [u8; 64],
+    // The nested AdditionalInfo union takes 68 bytes, rounded up to 8-byte alignment.
+    payload_value: [u8; 72],
 }
 
-const _: () = assert!(std::mem::size_of::<FmqEvent>() == 88);
+const _: () = assert!(std::mem::size_of::<FmqEvent>() == 96);
 const _: () = assert!(std::mem::align_of::<FmqEvent>() == 8);
+const _: () = assert!(std::mem::offset_of!(FmqEvent, payload_value) == 24);
 
 unsafe impl Element for FmqEvent {}
 
@@ -64,7 +66,7 @@ impl FmqEvent {
             sensor_type: pkt.sensor_type,
             payload_tag: 10, // data
             payload_pad: 0,
-            payload_value: [0u8; 64],
+            payload_value: [0u8; 72],
         };
         let tag = match pkt.sensor_type {
             1 | 2 | 3 | 4 | 9 | 10 => {
@@ -104,7 +106,7 @@ impl FmqEvent {
                 ev.payload_value[4] = pkt.status as i8 as u8;
                 6
             }
-            5 | 6 | 7 | 8 | 12 | 13 | 17 | 18 | 22 | 23 | 24 | 25 | 29 | 30 | 31 | 34 | 36 => {
+            5 | 6 | 7 | 8 | 12 | 13 | 17 | 18 | 22 | 23 | 24 | 25 | 27 | 29 | 30 | 31 | 34 | 36 => {
                 // scalar: f32
                 ev.payload_value[0..4].copy_from_slice(&pkt.data[0].to_ne_bytes());
                 4
@@ -129,7 +131,7 @@ impl FmqEvent {
             sensor_type: 0, // META_DATA
             payload_tag: 3, // meta
             payload_pad: 0,
-            payload_value: [0u8; 64],
+            payload_value: [0u8; 72],
         };
         // MetaDataEventType::META_DATA_FLUSH_COMPLETE == 1
         ev.payload_value[0..4].copy_from_slice(&1i32.to_ne_bytes());
@@ -302,10 +304,15 @@ impl ISensors for Sensors {
         _wake_lock_descriptor: &MQDescriptor<i32, SynchronizedReadWrite>,
         sensors_callback: &Strong<dyn ISensorsCallback>,
     ) -> BinderResult<()> {
-        let fmq_desc = to_fmq_descriptor(event_queue_descriptor)
-            .map_err(|_| Status::new_service_specific_error(ERROR_BAD_VALUE, None))?;
+        let fmq_desc = to_fmq_descriptor(event_queue_descriptor).map_err(|error| {
+            eprintln!("ssal-sensors: event queue descriptor: {error}");
+            Status::new_service_specific_error(ERROR_BAD_VALUE, None)
+        })?;
         let queue = MessageQueue::<FmqEvent>::attach(&fmq_desc, &AttachPolicy::new(1024 * 1024))
-            .map_err(|_| Status::new_service_specific_error(ERROR_BAD_VALUE, None))?;
+            .map_err(|error| {
+                eprintln!("ssal-sensors: event queue attach: {error}");
+                Status::new_service_specific_error(ERROR_BAD_VALUE, None)
+            })?;
         let flag = queue.event_flag();
         *self.queue.lock().unwrap() = Some(QueueState { queue, flag });
         *self._callback.lock().unwrap() = Some(sensors_callback.clone());

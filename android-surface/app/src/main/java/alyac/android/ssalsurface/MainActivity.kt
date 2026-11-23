@@ -22,9 +22,13 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.isVisible
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -37,6 +41,9 @@ private const val FRAME_LATENCY_TAG = "SsalFrameLatency"
 
 class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var surfaceHolder: SurfaceHolder
+    private lateinit var displayStatusOverlay: View
+    private lateinit var displayStatusLabel: TextView
+    private var lastDisplayState: NativePresenter.DisplayState? = null
     private var frame: Bitmap? = null
     private val paint = Paint().apply { isFilterBitmap = false }
     private val bootBgColor = Color.rgb(0x14, 0x14, 0x16)
@@ -72,6 +79,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private val vsyncHandler = Handler(Looper.getMainLooper())
     private val vsyncCallback: Choreographer.VsyncCallback = Choreographer.VsyncCallback { frame ->
         if (resumed) {
+            updateDisplayStatus()
             reportDisplay(frame.preferredFrameTimeline.expectedPresentationTimeNanos)
             vsyncHandler.postDelayed(sampleVsync, 500L)
         }
@@ -97,6 +105,26 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         )
     }
 
+    private fun updateDisplayStatus() {
+        val state = nativePresenter?.displayState() ?: return
+        if (state == lastDisplayState) return
+        lastDisplayState = state
+        val waking = state == NativePresenter.DisplayState.WAKING
+        displayStatusLabel.isVisible = state == NativePresenter.DisplayState.DISCONNECTED
+        displayStatusOverlay.foreground = if (waking) getDrawable(R.drawable.ic_presenter_power) else null
+        displayStatusOverlay.contentDescription = if (waking) getString(R.string.presenter_waking) else null
+        displayStatusOverlay.isClickable = waking
+        displayStatusOverlay.isFocusable = waking
+        displayStatusOverlay.isVisible = state != NativePresenter.DisplayState.SHOWING
+    }
+
+    private fun wakeDisplay() {
+        val presenter = nativePresenter ?: return
+        presenter.requestFrame()
+        presenter.sendKey(KeyEvent.KEYCODE_WAKEUP, SystemClock.uptimeMillis())
+        updateDisplayStatus()
+    }
+
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -104,12 +132,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     nativePresenter?.sendKey(KeyEvent.KEYCODE_SLEEP, SystemClock.uptimeMillis())
                 }
                 Intent.ACTION_SCREEN_ON -> {
-                    if (resumed) {
-                        nativePresenter?.sendKey(
-                            KeyEvent.KEYCODE_WAKEUP,
-                            SystemClock.uptimeMillis(),
-                        )
-                    }
+                    if (resumed) wakeDisplay()
                 }
             }
         }
@@ -121,6 +144,17 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         if (measureTap) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
         setContentView(R.layout.activity_main)
+        val content = findViewById<View>(R.id.main)
+        content.setOnApplyWindowInsetsListener { view, insets ->
+            view.updateBackGestureExclusion(insets)
+            view.onApplyWindowInsets(insets)
+        }
+        content.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            view.updateBackGestureExclusion(view.rootWindowInsets)
+        }
+        displayStatusOverlay = findViewById(R.id.presenter_status)
+        displayStatusOverlay.setOnClickListener { wakeDisplay() }
+        displayStatusLabel = findViewById(R.id.presenter_status_label)
         hideSystemBars()
         val surfaceView = findViewById<SurfaceView>(R.id.presenter_surface)
         surfaceView.setOnTouchListener { _, event -> handleTouch(event) }
@@ -168,6 +202,15 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
+    private fun View.updateBackGestureExclusion(insets: WindowInsets?) {
+        val edges = insets?.getInsetsIgnoringVisibility(WindowInsets.Type.systemGestures()) ?: return
+        if (width == 0 || height == 0) return
+        systemGestureExclusionRects = buildList {
+            if (edges.left > 0) add(Rect(0, 0, edges.left.coerceAtMost(width), height))
+            if (edges.right > 0) add(Rect((width - edges.right).coerceAtLeast(0), 0, width, height))
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         resumed = true
@@ -175,7 +218,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         inbox?.let(::watchFrames)
         reportDisplay()
         if (nativePresenter != null) sampleVsync.run()
-        nativePresenter?.sendKey(KeyEvent.KEYCODE_WAKEUP, SystemClock.uptimeMillis())
+        wakeDisplay()
         updateCanvas()
     }
 

@@ -68,7 +68,7 @@ struct BridgeState {
     ALooper* looper = nullptr;
     ASensorEventQueue* queue = nullptr;
     std::vector<const ASensor*> sensors;
-    std::unordered_map<int32_t, int32_t> typeToHandle;
+    std::unordered_map<int32_t, int32_t> guestHandleByHostHandle;
     std::mutex queueMutex;
     std::atomic<bool> running{true};
 };
@@ -153,10 +153,7 @@ int main(int argc, char** argv) {
         const ASensor* s = list[i];
         state.sensors.push_back(s);
         int32_t stype = ASensor_getType(s);
-        // Map sensor handle -> index; also remember first handle per type as fallback.
-        if (state.typeToHandle.find(stype) == state.typeToHandle.end()) {
-            state.typeToHandle[stype] = i;
-        }
+        state.guestHandleByHostHandle.emplace(ASensor_getHandle(s), i);
         if (i > 0) json.push_back(',');
         char num[256];
         json.append("{\"handle\":");
@@ -221,10 +218,11 @@ int main(int argc, char** argv) {
         }
         for (ssize_t i = 0; i < countEvents; ++i) {
             const ASensorEvent& ev = events[i];
+            auto handle = state.guestHandleByHostHandle.find(ev.sensor);
+            if (handle == state.guestHandleByHostHandle.end()) continue;
             HostEventPacket pkt{};
             pkt.timestamp = ev.timestamp;
-            auto it = state.typeToHandle.find(ev.type);
-            pkt.sensorHandle = (it != state.typeToHandle.end()) ? it->second : ev.sensor;
+            pkt.sensorHandle = handle->second;
             pkt.sensorType = ev.type;
             pkt.status = ev.vector.status;
             memcpy(pkt.data, ev.data, sizeof(pkt.data));

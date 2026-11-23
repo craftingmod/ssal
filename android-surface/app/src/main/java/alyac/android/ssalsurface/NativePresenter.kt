@@ -3,7 +3,17 @@ package alyac.android.ssalsurface
 import android.view.Surface
 
 internal class NativePresenter(socketAddr: String) {
+    // Keep this order aligned with presenter_jni.cpp.
+    enum class DisplayState { DISCONNECTED, WAKING, SHOWING }
+
     private var handle: Long = nativeCreate(socketAddr)
+
+    fun displayState(): DisplayState =
+        if (handle == 0L) DisplayState.DISCONNECTED else DisplayState.entries[nativeDisplayState(handle)]
+
+    fun requestFrame() {
+        if (handle != 0L) nativeRequestFrame(handle)
+    }
 
     fun setSurface(surface: Surface?, width: Int, height: Int) {
         if (handle != 0L) {
@@ -54,6 +64,8 @@ internal class NativePresenter(socketAddr: String) {
     }
 
     private external fun nativeCreate(socketAddr: String): Long
+    private external fun nativeDisplayState(handle: Long): Int
+    private external fun nativeRequestFrame(handle: Long)
     private external fun nativeSetSurface(handle: Long, surface: Surface?, width: Int, height: Int)
     private external fun nativeSetDisplayInfo(
         handle: Long, width: Int, height: Int, refreshMilliHz: Int, expectedPresentNs: Long,

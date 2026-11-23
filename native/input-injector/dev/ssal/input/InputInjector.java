@@ -1,10 +1,12 @@
 package dev.ssal.input;
 
+import android.graphics.Matrix;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.IBinder;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Display;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyEvent;
@@ -81,12 +83,19 @@ public final class InputInjector {
         Method powerAsInterface = Class.forName("android.os.IPowerManager$Stub")
                 .getMethod("asInterface", IBinder.class);
         Object[] powerState = new Object[2]; // [0]: IPowerManager, [1]: isInteractive Method
+        Class<?> displayManager = Class.forName("android.hardware.display.DisplayManagerGlobal");
+        Method getDisplayManager = displayManager.getMethod("getInstance");
+        Method getRealDisplay = displayManager.getMethod("getRealDisplay", int.class);
+        Method physicalToLogical = Class.forName("android.util.RotationUtils").getMethod(
+                "transformPhysicalToLogicalCoordinates", int.class, int.class, int.class, Matrix.class);
 
         System.out.println("GUEST_INPUT_INJECTOR_READY=PASS");
         System.out.flush();
 
         MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[MAX_POINTERS];
         MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[MAX_POINTERS];
+        Matrix touchTransform = new Matrix();
+        float[] touchPoints = new float[2 * MAX_POINTERS];
         for (int i = 0; i < MAX_POINTERS; i++) {
             props[i] = new MotionEvent.PointerProperties();
             props[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
@@ -142,8 +151,8 @@ public final class InputInjector {
                 for (int i = 0; i < pointerCount; i++) {
                     props[i].id = bb.getInt();
                     props[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
-                    coords[i].x = bb.getFloat();
-                    coords[i].y = bb.getFloat();
+                    touchPoints[2 * i] = bb.getFloat();
+                    touchPoints[2 * i + 1] = bb.getFloat();
                     coords[i].pressure = bb.getFloat();
                 }
 
@@ -153,13 +162,27 @@ public final class InputInjector {
                     if (!isGuestInteractive(getService, powerAsInterface, powerState)) {
                         injectWakeupKey(inputManager, injectInputEvent);
                     }
+                }
+                if (masked == MotionEvent.ACTION_DOWN || !hasTouchTimeOffset) {
+                    // The presenter sends framebuffer pixels. InputManager expects logical coordinates.
+                    Object manager = getDisplayManager.invoke(null);
+                    Display display = manager == null ? null
+                            : (Display) getRealDisplay.invoke(manager, Display.DEFAULT_DISPLAY);
+                    if (display != null) {
+                        Display.Mode mode = display.getMode();
+                        physicalToLogical.invoke(null, display.getRotation(),
+                                mode.getPhysicalWidth(), mode.getPhysicalHeight(), touchTransform);
+                    } else {
+                        touchTransform.reset();
+                    }
                     touchTimeOffsetMs = SystemClock.uptimeMillis() - eventTime;
                     hasTouchTimeOffset = true;
                     lastTouchEventTime = downTime + touchTimeOffsetMs;
-                } else if (!hasTouchTimeOffset) {
-                    touchTimeOffsetMs = SystemClock.uptimeMillis() - eventTime;
-                    hasTouchTimeOffset = true;
-                    lastTouchEventTime = downTime + touchTimeOffsetMs;
+                }
+                touchTransform.mapPoints(touchPoints, 0, touchPoints, 0, pointerCount);
+                for (int i = 0; i < pointerCount; i++) {
+                    coords[i].x = touchPoints[2 * i];
+                    coords[i].y = touchPoints[2 * i + 1];
                 }
 
                 long guestDownTime = downTime + touchTimeOffsetMs;

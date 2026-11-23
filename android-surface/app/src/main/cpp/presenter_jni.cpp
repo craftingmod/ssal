@@ -296,6 +296,8 @@ struct NativePresenter {
     std::condition_variable render_cv;
     std::unique_ptr<Frame> mailbox;
     uint64_t connection_generation = 0;
+    bool has_current_frame = false;
+    uint64_t frame_request = 0;
     ANativeWindow* requested_window = nullptr;
     int32_t requested_width = 0;
     int32_t requested_height = 0;
@@ -393,6 +395,7 @@ struct NativePresenter {
             std::lock_guard<std::mutex> lock(render_mutex);
             dropped = std::move(mailbox);
             ++connection_generation;
+            has_current_frame = false;
         }
         render_cv.notify_one();
     }
@@ -606,9 +609,31 @@ struct NativePresenter {
         requested_width = width;
         requested_height = height;
         const uint64_t request = ++surface_request;
+        if (!new_window) has_current_frame = false;
         render_cv.notify_one();
         if (!new_window) {
             render_cv.wait(lock, [&] { return surface_applied >= request; });
+        }
+    }
+
+    enum class DisplayState : jint { Disconnected, Waking, Showing };
+
+    DisplayState display_state() {
+        std::scoped_lock lock(input_mutex, render_mutex);
+        if (!peer_connected) return DisplayState::Disconnected;
+        return has_current_frame ? DisplayState::Showing : DisplayState::Waking;
+    }
+
+    void request_frame() {
+        bool replay;
+        {
+            std::lock_guard<std::mutex> lock(render_mutex);
+            replay = std::exchange(has_current_frame, false);
+            ++frame_request;
+        }
+        if (replay) {
+            replay_requested.store(true, std::memory_order_release);
+            wake_receiver();
         }
     }
 
@@ -685,11 +710,17 @@ struct NativePresenter {
                 continue;
             }
             auto frame = std::move(mailbox);
+            const auto request = surface_applied;
+            const auto frame_requested = frame_request;
             lock.unlock();
-            draw_frame(*frame);
+            const bool drawn = draw_frame(*frame);
             frame.reset();
             if (!present_samples.empty()) collect_present_timestamps();
             lock.lock();
+            if (drawn && generation == connection_generation && request == surface_request &&
+                frame_requested == frame_request) {
+                has_current_frame = true;
+            }
         }
         lock.unlock();
         destroy_egl();
@@ -900,10 +931,10 @@ struct NativePresenter {
         return texture;
     }
 
-    void draw_frame(Frame& frame) {
+    bool draw_frame(Frame& frame) {
         const auto& hdr = frame.header;
         const long long draw_ns = frame.received_ns ? monotonic_ns() : 0;
-        if (surface_width <= 0 || surface_height <= 0 || !ensure_gl_resources()) return;
+        if (surface_width <= 0 || surface_height <= 0 || !ensure_gl_resources()) return false;
         if (frame.fence >= 0 && create_sync && wait_sync && destroy_sync) {
             const EGLint attrs[] = {
                 EGL_SYNC_NATIVE_FENCE_FD_ANDROID, std::exchange(frame.fence, -1), EGL_NONE};
@@ -914,7 +945,7 @@ struct NativePresenter {
             }
         }
         const GLuint texture = texture_for(frame);
-        if (!texture) return;
+        if (!texture) return false;
         int32_t cur_dst_w = surface_width;
         int32_t cur_dst_h = surface_height;
         if (hdr.width > 0 && hdr.height > 0) {
@@ -950,7 +981,7 @@ struct NativePresenter {
         glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture);
         glUniform1i(gl_tex_loc, 0);
 
-        if (frame.seq && !supports_release.load(std::memory_order_acquire)) return;
+        if (frame.seq && !supports_release.load(std::memory_order_acquire)) return false;
         const auto seq = std::exchange(frame.seq, 0);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         if (seq) export_release(frame, seq);
@@ -961,7 +992,7 @@ struct NativePresenter {
         const long long swap_begin_ns = draw_ns ? monotonic_ns() : 0;
         if (!eglSwapBuffers(egl_display, egl_surface)) {
             LOGE("eglSwapBuffers failed: 0x%x", eglGetError());
-            return;
+            return false;
         }
         if (draw_ns && seq) {
             const long long swap_end_ns = monotonic_ns();
@@ -974,6 +1005,7 @@ struct NativePresenter {
                 present_samples.push_back({epoch_key, seq_key, frame_id, swap_end_ns});
             }
         }
+        return true;
     }
 
 
@@ -1421,6 +1453,20 @@ Java_alyac_android_ssalsurface_NativePresenter_nativeSetSurface(
     }
     ANativeWindow* window = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
     presenter->set_surface(window, width, height);
+}
+
+JNIEXPORT jint JNICALL
+Java_alyac_android_ssalsurface_NativePresenter_nativeDisplayState(
+    JNIEnv*, jobject, jlong handle) {
+    auto* presenter = reinterpret_cast<NativePresenter*>(handle);
+    return static_cast<jint>(presenter->display_state());
+}
+
+JNIEXPORT void JNICALL
+Java_alyac_android_ssalsurface_NativePresenter_nativeRequestFrame(
+    JNIEnv*, jobject, jlong handle) {
+    auto* presenter = reinterpret_cast<NativePresenter*>(handle);
+    presenter->request_frame();
 }
 
 JNIEXPORT void JNICALL

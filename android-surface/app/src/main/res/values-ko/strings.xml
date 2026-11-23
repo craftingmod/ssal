@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="presenter_disconnected">연결 끊김</string>
+    <string name="presenter_waking">화면 깨우기</string>
+</resources>
