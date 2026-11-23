@@ -53,3 +53,18 @@ adb -s $guestSerial shell 'setprop log.tag.SsalFrameLatency ""'
 adb -s $hostSerial shell am start -W -S -n alyac.android.ssalsurface/.MainActivity
 adb -s $guestSerial shell am start -W -S -n alyac.android.ssalsurface/.TouchLatencyActivity
 ```
+
+### 2026-11-23 Host VSYNC 정렬 계측
+
+Lenovo TB320FC에서 Host와 LineageOS Guest의 주사율을 120Hz로 유지한 상태로 비교했다. Guest SurfaceFlinger의 작업 예산은 late·early·early GL 모두 app 15.67ms, SF 7.33ms였다. 정렬 후 Composer 로그에서 8,333,333ns 주기와 Host 기준 시각을 확인했다. [VSYNC 로그](../../out/present-latency-host-vsync-20261123/vsync.txt)
+
+| 조건 | 유효 탭 | Guest 콜백 → Composer 송신 | Composer 송신 → Host 수신 | Host 터치 → EGL 표시 |
+| --- | ---: | ---: | ---: | ---: |
+| 정렬 전 1차 | 14/24 | 24.24 / 28.11 | 0.12 / 0.23 | 40.94 / 56.28 |
+| 정렬 전 2차 | 16/24 | 24.72 / 33.93 | 0.18 / 0.49 | 39.46 / 59.14 |
+| 정렬 후 1차 | 17/24 | 23.34 / 28.17 | 0.12 / 0.56 | 43.43 / 53.62 |
+| 정렬 후 2차 | 15/24 | 24.80 / 27.34 | 0.13 / 0.69 | 37.22 / 49.75 |
+
+지연 값은 **p50 / p95 (ms)** 순서다. 정렬 후 Host 터치 → 표시 p95는 49.75–53.62ms로, 기존 기록의 56.28–59.14ms보다 낮았다. Guest 콜백 → Composer 송신 p50은 두 조건 모두 약 23–25ms였다. [정렬 전 1차](../../out/present-latency-composer-20261123/results.json) · [정렬 전 2차](../../out/present-latency-composer-20261123-repeat/results.json) · [정렬 후 1차](../../out/present-latency-host-vsync-20261123/results.json) · [정렬 후 2차](../../out/present-latency-host-vsync-20261123-repeat/results.json)
+
+비교에는 정렬 전의 기존 기록을 사용했다. 유효한 EGL 표시 시각이 있는 Host 프레임을 하나로 특정할 수 없었던 탭은 정렬 전 18/48개, 정렬 후 16/48개였으며, 이 탭들은 Composer 송신 통계에서도 제외됐다. 따라서 p95 차이만으로 위상 정렬의 개선 폭을 확정할 수 없다. 이 기록은 VSYNC 갱신 경합 수정 전의 결과이며, 수정 후 실기기 재계측은 하지 않았다.
