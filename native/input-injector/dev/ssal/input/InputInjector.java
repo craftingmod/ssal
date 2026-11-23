@@ -27,7 +27,6 @@ public final class InputInjector {
     private static final int POINTER_BYTES = 16;
     private static final int MAX_POINTERS = 10;
     private static final int INJECT_INPUT_EVENT_MODE_ASYNC = 0;
-    private static final int MAX_COALESCE_MOVES = 64;
 
     private static boolean readPacket(DataInputStream in, byte[] buf, ByteBuffer bb) {
         try {
@@ -55,15 +54,6 @@ public final class InputInjector {
             return false;
         }
         return true;
-    }
-
-    private static boolean isTouchMove(ByteBuffer bb) {
-        int magic = bb.getInt(0);
-        int version = bb.getInt(4);
-        int action = bb.getInt(8);
-        return magic == TOUCH_MAGIC
-                && version == TOUCH_VERSION
-                && (action & MotionEvent.ACTION_MASK) == MotionEvent.ACTION_MOVE;
     }
 
     public static void main(String[] args) throws Exception {
@@ -102,11 +92,11 @@ public final class InputInjector {
             coords[i].size = 1.0f;
         }
 
-        byte[] curBuf = new byte[HEADER_BYTES + MAX_POINTERS * POINTER_BYTES];
-        ByteBuffer curBb = ByteBuffer.wrap(curBuf).order(ByteOrder.LITTLE_ENDIAN);
-        byte[] nextBuf = new byte[HEADER_BYTES + MAX_POINTERS * POINTER_BYTES];
-        ByteBuffer nextBb = ByteBuffer.wrap(nextBuf).order(ByteOrder.LITTLE_ENDIAN);
-        boolean hasPending = false;
+        byte[] buf = new byte[HEADER_BYTES + MAX_POINTERS * POINTER_BYTES];
+        ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
+        long touchTimeOffsetMs = 0L;
+        boolean hasTouchTimeOffset = false;
+        long lastTouchEventTime = 0L;
 
         try (LocalSocket sock = new LocalSocket(LocalSocket.SOCKET_STREAM)) {
             sock.connect(new LocalSocketAddress(
@@ -116,59 +106,17 @@ public final class InputInjector {
             System.out.flush();
             DataInputStream in = new DataInputStream(sock.getInputStream());
             while (true) {
-                if (hasPending) {
-                    byte[] tmpBuf = curBuf;
-                    curBuf = nextBuf;
-                    nextBuf = tmpBuf;
-                    ByteBuffer tmpBb = curBb;
-                    curBb = nextBb;
-                    nextBb = tmpBb;
-                    hasPending = false;
-                } else if (!readPacket(in, curBuf, curBb)) {
+                if (!readPacket(in, buf, bb)) {
                     break;
                 }
 
-                // Coalesce queued ACTION_MOVE packets so rapid swipes do not build up socket lag.
-                boolean readFailed = false;
-                if (isTouchMove(curBb)) {
-                    for (int coalesced = 0; coalesced < MAX_COALESCE_MOVES; coalesced++) {
-                        int avail;
-                        try {
-                            avail = in.available();
-                        } catch (IOException e) {
-                            break;
-                        }
-                        if (avail < HEADER_BYTES) {
-                            break;
-                        }
-                        if (!readPacket(in, nextBuf, nextBb)) {
-                            readFailed = true;
-                            break;
-                        }
-                        if (isTouchMove(nextBb)) {
-                            byte[] tmpBuf = curBuf;
-                            curBuf = nextBuf;
-                            nextBuf = tmpBuf;
-                            ByteBuffer tmpBb = curBb;
-                            curBb = nextBb;
-                            nextBb = tmpBb;
-                        } else {
-                            hasPending = true;
-                            break;
-                        }
-                    }
-                }
-                if (readFailed) {
-                    break;
-                }
-
-                curBb.position(0);
-                int magic = curBb.getInt();
-                int version = curBb.getInt();
-                int action = curBb.getInt();
-                int arg3 = curBb.getInt();
-                long downTime = curBb.getLong();
-                long eventTime = curBb.getLong();
+                bb.position(0);
+                int magic = bb.getInt();
+                int version = bb.getInt();
+                int action = bb.getInt();
+                int arg3 = bb.getInt();
+                long downTime = bb.getLong();
+                long eventTime = bb.getLong();
 
                 if (magic == KEY_MAGIC && version == TOUCH_VERSION) {
                     KeyEvent keyEv = new KeyEvent(
@@ -189,21 +137,41 @@ public final class InputInjector {
 
                 int pointerCount = arg3;
                 for (int i = 0; i < pointerCount; i++) {
-                    props[i].id = curBb.getInt();
+                    props[i].id = bb.getInt();
                     props[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
-                    coords[i].x = curBb.getFloat();
-                    coords[i].y = curBb.getFloat();
-                    coords[i].pressure = curBb.getFloat();
+                    coords[i].x = bb.getFloat();
+                    coords[i].y = bb.getFloat();
+                    coords[i].pressure = bb.getFloat();
                 }
 
-                if ((action & MotionEvent.ACTION_MASK) == MotionEvent.ACTION_DOWN
-                        && !isGuestInteractive(getService, powerAsInterface, powerState)) {
-                    injectWakeupKey(inputManager, injectInputEvent);
+                int masked = action & MotionEvent.ACTION_MASK;
+                if (masked == MotionEvent.ACTION_DOWN) {
+                    if (!isGuestInteractive(getService, powerAsInterface, powerState)) {
+                        injectWakeupKey(inputManager, injectInputEvent);
+                    }
+                    touchTimeOffsetMs = SystemClock.uptimeMillis() - eventTime;
+                    hasTouchTimeOffset = true;
+                    lastTouchEventTime = downTime + touchTimeOffsetMs;
+                } else if (!hasTouchTimeOffset) {
+                    touchTimeOffsetMs = SystemClock.uptimeMillis() - eventTime;
+                    hasTouchTimeOffset = true;
+                    lastTouchEventTime = downTime + touchTimeOffsetMs;
+                }
+
+                long guestDownTime = downTime + touchTimeOffsetMs;
+                long guestEventTime = Math.max(eventTime + touchTimeOffsetMs, lastTouchEventTime);
+                if (guestDownTime > guestEventTime) {
+                    guestDownTime = guestEventTime;
+                }
+                lastTouchEventTime = guestEventTime;
+
+                if (masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_CANCEL) {
+                    hasTouchTimeOffset = false;
                 }
 
                 MotionEvent ev = MotionEvent.obtain(
-                        downTime,
-                        eventTime,
+                        guestDownTime,
+                        guestEventTime,
                         action,
                         pointerCount,
                         props,
