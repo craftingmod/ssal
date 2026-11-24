@@ -144,6 +144,13 @@ ssal config <Profile> microg true
 ssal prepare <Profile>
 ```
 
+## Debug mode
+You can use `--debug` param to boot OS with 'userdebug' mode.
+
+```sh
+ssal start <profile> --debug
+```
+
 ## Limitation
 Only tested on `Lenovo Y702` with `ZYU 17.0.313`. No guaranteed to work for other devices.
 
