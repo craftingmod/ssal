@@ -460,6 +460,12 @@ pub(super) fn verify(
             mounts.bind(&media, &target, false, false)?;
             same_directory(&media, &target)?;
         }
+        mounts.bind(
+            &media,
+            &guest_path(&root, "mnt/pass_through/0/emulated")?,
+            false,
+            false,
+        )?;
         symlink("../emulated/0", root.join("mnt/user/0/self/primary"))?;
         symlink("emulated/0", root.join("mnt/user/0/primary"))?;
         symlink("/mnt/user/0/self", root.join("storage/self"))?;

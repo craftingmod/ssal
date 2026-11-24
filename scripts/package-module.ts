@@ -35,6 +35,7 @@ const entries: { name: string; path: string; mode: number }[] = [
     "ssal-property-service",
     "ssal-lmkd",
     "ssal-vold",
+    "ssal-fuse",
     "ssal-netd",
     "ssal-virtual-audio",
     "ssal-audio-host",

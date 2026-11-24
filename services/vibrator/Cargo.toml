@@ -7,9 +7,9 @@ publish = false
 [dependencies]
 libc = "=0.2.191"
 ssal-binder-service = { path = "../binder-service" }
-rsbinder = { version = "=0.13.0", default-features = false, features = ["android_14_plus"] }
+rsbinder = { git = "https://github.com/craftingmod/rsbinder", branch = "feat/parcel-raw_fd", default-features = false, features = ["android_14_plus"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [build-dependencies]
-rsbinder-aidl = "=0.13.0"
+rsbinder-aidl = { git = "https://github.com/craftingmod/rsbinder", branch = "feat/parcel-raw_fd" }

@@ -13,7 +13,7 @@ pub mod native;
 pub mod runtime;
 mod symbols;
 
-const VERSION: u32 = 92;
+const VERSION: u32 = 93;
 
 const HOST_MLS_ATTRIBUTES: &[&str] = &[
     "mlstrustedsubject",
@@ -1827,6 +1827,17 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
                         &[audioserver, system_file, "sock_file", perm],
                     );
                 }
+            }
+        }
+    }
+    if let Some(vold) = plan.types.get("vold") {
+        for (target, class, perm) in [
+            ("ksu", "unix_stream_socket", "connectto"),
+            ("tmpfs", "sock_file", "write"),
+        ] {
+            let rule = format!("allow {vold} {target} {class} {{ {perm} }}");
+            if plan.rules.insert(rule.clone()) {
+                native::record(&mut native_rules, rule, 1, 1, &[vold, target, class, perm]);
             }
         }
     }

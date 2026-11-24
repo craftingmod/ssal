@@ -1879,6 +1879,9 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
         }
         if start_system_server {
             prepare_aconfig_storage(root)?;
+            if let Some(fuse) = start_fuse(root, &bin)? {
+                boot_services.push(fuse);
+            }
             health::start(root, &bin, guest_binder, &mut boot_services)?;
             thermal::start(root, &bin, guest_binder, &mut boot_services)?;
             sensors::start(root, &bin, guest_binder, &mut boot_services)?;
@@ -3041,6 +3044,58 @@ fn start_socket_service(root: &Path, spec: SocketServiceSpec<'_>) -> io::Result<
         spec.ld_preload,
         spec.ready_text,
     )
+}
+
+fn start_fuse(root: &Path, bin: &Path) -> io::Result<Option<Service>> {
+    let fuse_bin = bin.join("ssal-fuse");
+    if !fuse_bin.is_file() {
+        return Ok(None);
+    }
+    let log = root.join("run/ssal/fuse.log");
+    let parent = std::process::id() as libc::pid_t;
+    let mut command = Command::new(&fuse_bin);
+    command
+        .env_clear()
+        .arg("serve")
+        .arg("--decoy")
+        .arg(root.join("mnt/appfuse/ssal-mp-decoy"))
+        .arg(root.join("run/ssal/fuse-decoy.sock"))
+        .arg(root.join("data/media"))
+        .arg(root.join("mnt/user/0/emulated"))
+        .arg(root.join("storage/emulated"))
+        .arg(root.join("mnt/installer/0/emulated"))
+        .arg(root.join("mnt/androidwritable/0/emulated"))
+        .stdout(Stdio::piped())
+        .stderr(File::create(&log)?);
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(move || {
+            ssal::unix::cloexec_unexpected_fds()?;
+            crate::guest::process::command::isolate_process_group(false)?;
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
+                || libc::getppid() != parent
+            {
+                return Err(io::Error::other("Guest FUSE parent disappeared"));
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    let mut line = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        use std::io::{BufRead, BufReader};
+        let _ = BufReader::new(stdout).read_line(&mut line);
+    }
+    if !line.starts_with("ssal_fuse_ready=") {
+        let _ = child.kill();
+        let _ = child.wait();
+        let log_tail = std::fs::read_to_string(&log).unwrap_or_default();
+        return Err(io::Error::other(format!(
+            "ssal-fuse failed to become ready (stdout={line:?}, log={log_tail:?})"
+        )));
+    }
+    println!("Guest FUSE ready: {}", line.trim_end());
+    Ok(Some(Service::from_child(child, log)))
 }
 
 fn start_lmkd(root: &Path) -> io::Result<Service> {

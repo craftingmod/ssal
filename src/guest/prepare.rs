@@ -16,6 +16,7 @@ const BOOT_BINARIES: &[&str] = &[
     "ssal-virtual-composer",
     "ssal-lmkd",
     "ssal-vold",
+    "ssal-fuse",
     "ssal-netd",
     "ssal-virtual-audio",
     "ssal-audio-host",

@@ -907,9 +907,8 @@ dependencies = [
 
 [[package]]
 name = "rsbinder"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84d63b04a19ed999413ffab1932b036459758d508d23f66af4e21a94f2dc84bc"
+version = "0.14.0"
+source = "git+https://github.com/craftingmod/rsbinder?branch=feat%2Fparcel-raw_fd#8e6f67f73ec419f7c59a96e67afcf2d6e266d90c"
 dependencies = [
  "libc",
  "log",
@@ -923,9 +922,8 @@ dependencies = [
 
 [[package]]
 name = "rsbinder-aidl"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e647413107ff20551759ac4bbe4970a020664ff554851b993e2f2b8b290e44cd"
+version = "0.14.0"
+source = "git+https://github.com/craftingmod/rsbinder?branch=feat%2Fparcel-raw_fd#8e6f67f73ec419f7c59a96e67afcf2d6e266d90c"
 dependencies = [
  "miette",
  "pest",
@@ -937,9 +935,8 @@ dependencies = [
 
 [[package]]
 name = "rsbinder-fmq"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68f6f74e8e00d079ef7c0ae0f6a59939d0256816d92e2c67d9e112fd63daee69"
+version = "0.14.0"
+source = "git+https://github.com/craftingmod/rsbinder?branch=feat%2Fparcel-raw_fd#8e6f67f73ec419f7c59a96e67afcf2d6e266d90c"
 dependencies = [
  "libc",
  "log",
@@ -1125,6 +1122,13 @@ version = "0.1.0"
 dependencies = [
  "rsbinder",
  "ssal-binder-service",
+]
+
+[[package]]
+name = "ssal-fuse"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
