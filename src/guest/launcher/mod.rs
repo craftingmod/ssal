@@ -201,6 +201,7 @@ fn spawn_input_accept_relay(listener: OwnedFd) {
                     native_sepolicy: false,
                     permissive: false,
                     audit: false,
+                    debug: false,
                     config_key: None,
                     config_value: None,
                 };
@@ -1345,7 +1346,7 @@ fn report_system_server_display_progress(root: &Path, pid: u32) -> io::Result<(b
 }
 
 fn adbd_requested(start_system_server: bool) -> bool {
-    start_system_server && !crate::guest::disabled("ADBD")
+    start_system_server && crate::guest::debug_requested() && !crate::guest::disabled("ADBD")
 }
 
 #[allow(clippy::too_many_arguments)]

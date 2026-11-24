@@ -38,6 +38,7 @@ fn property_service_definitions(
         let autostart = std::env::args_os().nth(1).as_deref()
             == Some(std::ffi::OsStr::new("--guest-start-worker"))
             && crate::guest::system_server_enabled()
+            && crate::guest::debug_requested()
             && !crate::guest::disabled("ADBD");
         services.push(ssal::guest_properties::ServiceDefinition {
             name: "adbd".into(),
@@ -124,6 +125,103 @@ fn property_service_definitions(
     services
 }
 
+fn guest_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        "arm" => "arm",
+        "x86" => "x86",
+        other => other,
+    }
+}
+
+fn host_product_model() -> Option<String> {
+    let output = std::process::Command::new("/system/bin/getprop")
+        .arg("ro.product.model")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let model = String::from_utf8(output.stdout)
+        .ok()?
+        .trim()
+        .replace(['\r', '\n'], "");
+    (!model.is_empty()).then_some(model)
+}
+
+fn guest_build_props(
+    graphics: bool,
+    graphics_system_server: bool,
+    debug: bool,
+    host_model: Option<&str>,
+) -> Vec<String> {
+    let arch = guest_arch();
+    let mut build_props: Vec<String> = [
+        "servicemanager.ready=false",
+        // This worker starts only app_process64; ZygoteInit otherwise waits 60s for a secondary.
+        "ro.product.cpu.abilist=arm64-v8a",
+        "ro.product.cpu.abilist64=arm64-v8a",
+        "ro.product.cpu.abilist32=",
+        "ro.zygote=zygote64",
+        "ro.build.version.codename=REL",
+        "dalvik.vm.dex2oat64.enabled=true",
+        "ro.zygote.disable_gl_preload=1",
+        "ro.radio.noril=yes",
+        "config.disable_cameraservice=true",
+        "ro.product.brand=SSAL",
+        "ro.product.system.brand=SSAL",
+        "ro.product.manufacturer=SSAL",
+        "ro.product.system.manufacturer=SSAL",
+        "ro.product.board=ssal",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    build_props.push(format!("ro.product.name=ssal_{arch}"));
+    build_props.push(format!("ro.product.system.name=ssal_{arch}"));
+    build_props.push(format!("ro.product.device=ssal_{arch}"));
+    build_props.push(format!("ro.product.system.device=ssal_{arch}"));
+    if let Some(model) = host_model.map(str::trim).filter(|m| !m.is_empty()) {
+        build_props.push(format!("ro.product.model={model}"));
+        build_props.push(format!("ro.product.system.model={model}"));
+    }
+    if debug {
+        build_props.extend(
+            [
+                "ro.build.type=userdebug",
+                "ro.debuggable=1",
+                "service.adb.tcp.port=5555",
+                "ro.adb.secure=0",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+    }
+    if graphics {
+        build_props.extend(
+            [
+                "qemu.hw.mainkeys=0",
+                "ro.hardware.egl=adreno",
+                "ro.board.platform=taro",
+                "ro.boot.product.vendor.sku=taro",
+                "ro.sf.lcd_density=320",
+                "ro.vndk.version=32",
+                "ro.board.api_level=31",
+                "ro.vendor.api_level=31",
+                "vendor.gralloc.use_dma_buf_heaps=1",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+    }
+    if graphics_system_server {
+        // The worker mounts one system image and has no init cppreopt service.
+        build_props.push("ro.cp_system_other_odex=0".to_owned());
+    }
+    build_props
+}
+
 pub(crate) fn start_property_service(
     mounts: &mut Mounts,
     root: &Path,
@@ -161,38 +259,13 @@ pub(crate) fn start_property_service(
         "persist.ssal_probe u:object_r:ssal_guest_property_area:s0 exact uint\n",
     )?;
     let overrides = runtime.join("guest_build.prop");
-    let mut build_props = vec![
-        "servicemanager.ready=false",
-        // This worker starts only app_process64; ZygoteInit otherwise waits 60s for a secondary.
-        "ro.product.cpu.abilist=arm64-v8a",
-        "ro.product.cpu.abilist64=arm64-v8a",
-        "ro.product.cpu.abilist32=",
-        "ro.zygote=zygote64",
-        "ro.build.version.codename=REL",
-        "dalvik.vm.dex2oat64.enabled=true",
-        "ro.zygote.disable_gl_preload=1",
-        "service.adb.tcp.port=5555",
-        "ro.adb.secure=0",
-        "ro.radio.noril=yes",
-        "config.disable_cameraservice=true",
-    ];
-    if crate::guest::concurrent::graphics::requested() {
-        build_props.extend([
-            "qemu.hw.mainkeys=0",
-            "ro.hardware.egl=adreno",
-            "ro.board.platform=taro",
-            "ro.boot.product.vendor.sku=taro",
-            "ro.sf.lcd_density=320",
-            "ro.vndk.version=32",
-            "ro.board.api_level=31",
-            "ro.vendor.api_level=31",
-            "vendor.gralloc.use_dma_buf_heaps=1",
-        ]);
-    }
-    if crate::guest::launcher::graphics_system_server_requested() {
-        // The worker mounts one system image and has no init cppreopt service.
-        build_props.push("ro.cp_system_other_odex=0");
-    }
+    let host_model = host_product_model();
+    let build_props = guest_build_props(
+        crate::guest::concurrent::graphics::requested(),
+        crate::guest::launcher::graphics_system_server_requested(),
+        crate::guest::debug_requested(),
+        host_model.as_deref(),
+    );
     fs::write(&overrides, build_props.join("\n") + "\n")?;
     if !root.join("system/build.prop").is_file() {
         return Err(io::Error::other("Guest /system/build.prop missing"));
@@ -801,5 +874,30 @@ mod tests {
         );
 
         fs::remove_dir_all(base)
+    }
+
+    #[test]
+    fn guest_build_props_only_overrides_debug_properties_when_requested() {
+        let normal = guest_build_props(false, false, false, Some("SM-S937N"));
+        assert!(!normal.iter().any(|p| p == "ro.build.type=userdebug"));
+        assert!(!normal.iter().any(|p| p == "ro.debuggable=1"));
+        assert!(!normal.iter().any(|p| p == "service.adb.tcp.port=5555"));
+        assert!(!normal.iter().any(|p| p == "ro.adb.secure=0"));
+        assert!(normal.iter().any(|p| p == "ro.product.brand=SSAL"));
+        assert!(normal.iter().any(|p| p == "ro.product.manufacturer=SSAL"));
+        assert!(normal.iter().any(|p| p == "ro.product.board=ssal"));
+        assert!(normal.iter().any(|p| p == "ro.product.model=SM-S937N"));
+        assert!(normal.iter().any(|p| p == "ro.product.system.model=SM-S937N"));
+        let expected_name = format!("ro.product.name=ssal_{}", guest_arch());
+        let expected_device = format!("ro.product.device=ssal_{}", guest_arch());
+        assert!(normal.contains(&expected_name));
+        assert!(normal.contains(&expected_device));
+
+        let debug = guest_build_props(false, false, true, None);
+        assert!(debug.iter().any(|p| p == "ro.build.type=userdebug"));
+        assert!(debug.iter().any(|p| p == "ro.debuggable=1"));
+        assert!(debug.iter().any(|p| p == "service.adb.tcp.port=5555"));
+        assert!(debug.iter().any(|p| p == "ro.adb.secure=0"));
+        assert!(!debug.iter().any(|p| p.starts_with("ro.product.model=")));
     }
 }

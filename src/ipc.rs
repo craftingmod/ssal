@@ -21,6 +21,8 @@ pub struct Request {
     #[serde(default)]
     pub audit: bool,
     #[serde(default)]
+    pub debug: bool,
+    #[serde(default)]
     pub config_key: Option<String>,
     #[serde(default)]
     pub config_value: Option<String>,

@@ -130,6 +130,7 @@ fn register_presenter_pair() -> Option<OwnedFd> {
         native_sepolicy: false,
         permissive: false,
         audit: false,
+        debug: false,
         config_key: None,
         config_value: None,
     };

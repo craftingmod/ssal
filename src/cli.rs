@@ -55,7 +55,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "start",
-        "PROFILE_NAME",
+        "[OPTION]... PROFILE_NAME",
         "Start the prepared Guest Android session",
     ),
     (
@@ -136,6 +136,9 @@ pub fn help(command: Option<&str>) -> String {
     if command == Some("prepare") {
         text.push_str("      --regen       Regenerate guest preparation artifacts\n      --native      Use the native KernelSU SELinux backend\n      --permissive  Set Guest domains permissive and skip their Enforcing guards\n      --audit       Omit dontaudit rules so Guest denials are audited\n");
     }
+    if command == Some("start") {
+        text.push_str("      --debug       Override guest debug properties (userdebug/adb)\n");
+    }
     if command == Some("logcat") {
         text.push_str("  -d               Dump captured logs and exit\n");
     }
@@ -215,6 +218,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
     let mut native_sepolicy = false;
     let mut permissive = false;
     let mut audit = false;
+    let mut debug = false;
     let mut dump_logs = false;
     for arg in &args[1..] {
         match arg.as_str() {
@@ -224,6 +228,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
             "--native" if options && *command == "prepare" => native_sepolicy = true,
             "--permissive" if options && *command == "prepare" => permissive = true,
             "--audit" if options && *command == "prepare" => audit = true,
+            "--debug" if options && *command == "start" => debug = true,
             "-d" if options && *command == "logcat" => dump_logs = true,
             _ if options && arg.starts_with('-') && arg != "-" => {
                 return Err(format!("{command}: unrecognized option '{arg}'"));
@@ -288,6 +293,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
         native_sepolicy,
         permissive,
         audit,
+        debug,
         config_key: None,
         config_value: None,
     };
@@ -491,5 +497,27 @@ mod tests {
         assert_eq!(set_req.config_value.as_deref(), Some("true"));
         assert!(parse_words(&["config", "profile1"]).is_err());
         assert!(parse_words(&["config", "profile1", "microg", "true", "extra"]).is_err());
+    }
+
+    #[test]
+    fn start_parses_optional_debug_flag() {
+        let Action::Request(default_req, None) = parse_words(&["start", "profile1"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(default_req.command, "start");
+        assert_eq!(default_req.profile_name.as_deref(), Some("profile1"));
+        assert!(!default_req.debug);
+
+        let Action::Request(debug_req, None) =
+            parse_words(&["start", "--debug", "profile1"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(debug_req.command, "start");
+        assert_eq!(debug_req.profile_name.as_deref(), Some("profile1"));
+        assert!(debug_req.debug);
+
+        assert!(parse_words(&["prepare", "--debug", "profile1"]).is_err());
     }
 }

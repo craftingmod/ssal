@@ -144,7 +144,7 @@ fn handle(
             if *guard {
                 return reply(&mut stream, false, "another operation is running");
             }
-            let result = start_session(&root, name, &active_guest);
+            let result = start_session(&root, name, req.debug, &active_guest);
             drop(guard);
             match result {
                 Ok(message) => {
@@ -528,7 +528,12 @@ fn cleanup_guest_scratch(base: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn start_session(root: &Path, name: &str, active_guest: &ActiveGuest) -> io::Result<String> {
+fn start_session(
+    root: &Path,
+    name: &str,
+    debug: bool,
+    active_guest: &ActiveGuest,
+) -> io::Result<String> {
     {
         let guard = active_guest.lock().unwrap();
         if let Some(running) = guard.as_ref() {
@@ -575,6 +580,7 @@ fn start_session(root: &Path, name: &str, active_guest: &ActiveGuest) -> io::Res
         .arg(&profile.system)
         .arg(&profile.userdata)
         .arg(&base)
+        .env("SSAL_GUEST_DEBUG", if debug { "1" } else { "0" })
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));

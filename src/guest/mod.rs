@@ -42,3 +42,8 @@ pub(crate) fn disabled(feature: &str) -> bool {
 pub(crate) fn system_server_enabled() -> bool {
     !disabled("SYSTEM_SERVER")
 }
+
+#[cfg(unix)]
+pub(crate) fn debug_requested() -> bool {
+    std::env::var_os("SSAL_GUEST_DEBUG").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
