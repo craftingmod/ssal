@@ -31,7 +31,7 @@ if [[ "$build_target" == clean ]]; then
         out/bin/ssal-vibrator out/bin/ssal-bluetooth-manager \
         out/bin/ssal-context-map.so out/bin/ssal-phase2-log.so \
         out/bin/ssal-binder-ipc out/bin/ssal-zygote-diag.so out/bin/ssal-zygote-fd-reopen.so \
-        out/bin/ssal-zygote-selinux-noop.so out/bin/fork-probe.jar out/bin/input-injector.jar
+        out/bin/ssal-zygote-selinux-noop.so out/bin/fork-probe.jar out/bin/input-injector.jar out/bin/wifi-agent.jar
     build_target=all
 fi
 mkdir -p out/bin

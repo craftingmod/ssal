@@ -61,6 +61,7 @@ const entries: { name: string; path: string; mode: number }[] = [
     "ssal-selinux-startup-probe",
     "fork-probe.jar",
     "input-injector.jar",
+    "wifi-agent.jar",
   ].map((name) => ({
     name: `bin/${name}`,
     path: `out/bin/${name}`,

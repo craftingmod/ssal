@@ -17,3 +17,11 @@ build_jar() { # name source class classpath-args...
 build_jar fork-probe native/fork-probe/dev/ssal/probe/ForkProbe.java dev/ssal/probe/ForkProbe.class
 build_jar input-injector native/input-injector/dev/ssal/input/InputInjector.java dev/ssal/input/InputInjector.class \
     -classpath "$android_jar"
+
+wifi_stubs="out/jar-classes/wifi-agent-stubs"
+wifi_classes="out/jar-classes/wifi-agent"
+rm -rf "$wifi_stubs" "$wifi_classes" && mkdir -p "$wifi_stubs" "$wifi_classes"
+javac --release 8 -classpath "$android_jar" -d "$wifi_stubs" native/wifi-agent/stubs/android/net/*.java
+javac --release 8 -classpath "$android_jar:$wifi_stubs" -d "$wifi_classes" native/wifi-agent/dev/ssal/net/WifiAgent.java
+java -cp "$d8" com.android.tools.r8.D8 --min-api 30 --output "out/bin/wifi-agent.jar" "$wifi_classes"/dev/ssal/net/*.class
+unzip -l "out/bin/wifi-agent.jar" | grep -q classes.dex

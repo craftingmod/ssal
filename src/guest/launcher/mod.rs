@@ -1553,6 +1553,20 @@ pub(crate) fn verify(
         graphics::install_vintf(mounts, root, &plan, system_server_graphics, start_system_server)?;
         crate::guest::concurrent::device_vintf::install_overlay(mounts, root, &plan)?;
         crate::guest::concurrent::device_vintf::install_unavailable_features(mounts, root, &plan)?;
+        if bin.join("wifi-agent.jar").is_file() {
+            let jar_target = root.join("run/ssal/wifi-agent.jar");
+            File::create(&jar_target)?;
+            ssal::guest_policy::runtime::set_label(
+                &jar_target,
+                &plan.context("system_file", false)?,
+            )?;
+            ssal::guest_policy::runtime::bind_file(
+                mounts,
+                root,
+                &bin.join("wifi-agent.jar"),
+                &jar_target,
+            )?;
+        }
     }
     if system_server_graphics {
         let target = root.join(hwbinder::COMPOSER.trim_start_matches('/'));
@@ -2284,6 +2298,33 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                     )?);
                 }
             }
+            let mut wifi_agent: Option<Service> = None;
+            if start_system_server && bin.join("wifi-agent.jar").is_file() {
+                let mut wifi_env = vec![
+                    ("BOOTCLASSPATH", classpaths.boot.as_str()),
+                    ("SYSTEMSERVERCLASSPATH", classpaths.system_server.as_str()),
+                    ("CLASSPATH", "/run/ssal/wifi-agent.jar"),
+                    (
+                        "LD_LIBRARY_PATH",
+                        "/run/ssal:/apex/com.android.adbd/lib64:/system/lib64:/apex/com.android.os.statsd/lib64:/apex/com.android.i18n/lib64",
+                    ),
+                ];
+                if let Some(classpath) = classpaths.dex2oat.as_deref() {
+                    wifi_env.push(("DEX2OATBOOTCLASSPATH", classpath));
+                }
+                wifi_agent = Some(Service::start(
+                    root,
+                    "/system/bin/sh",
+                    &[
+                        "-c",
+                        "exec /system/bin/app_process64 /system/bin --nice-name=ssal-wifi-agent dev.ssal.net.WifiAgent",
+                    ],
+                    "wifi-agent",
+                    1000,
+                    None,
+                    &wifi_env,
+                )?);
+            }
             let mut porter = crate::guest::compat::porter::PorterSupervisor::new(
                 crate::guest::compat::porter::enabled(start_system_server),
             );
@@ -2476,6 +2517,17 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                             "GUEST_INPUT_INJECTOR=EXITED status={status:?} log={log:?}"
                         );
                         input_injector = None;
+                    }
+                }
+                if let Some(service) = wifi_agent.as_mut() {
+                    let _ = service.drain_output();
+                    if service.exited().unwrap_or(false) {
+                        let status = service.exit_status().ok().flatten();
+                        let log = fs::read_to_string(&service.log).unwrap_or_default();
+                        eprintln!(
+                            "GUEST_WIFI_AGENT=EXITED status={status:?} log={log:?}"
+                        );
+                        wifi_agent = None;
                     }
                 }
                 porter.tick(root, &classpaths, observed_boot_completed);
