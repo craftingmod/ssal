@@ -2283,6 +2283,9 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                     )?);
                 }
             }
+            let mut porter = crate::guest::compat::porter::PorterSupervisor::new(
+                crate::guest::compat::porter::enabled(start_system_server),
+            );
             zygote_env.push(("SSAL_PHASE7I_PROPERTIES", "1"));
             if controlled_fork && std::env::var_os("SSAL_PHASE7FC_BYPASS_SETCONTEXT").is_some() {
                 zygote_env.push(("SSAL_PHASE7FC_BYPASS_SETCONTEXT", "1"));
@@ -2452,6 +2455,7 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
             let mut boot_hold_deadline: Option<Instant> = None;
             let mut observed_system_ready = false;
             let mut observed_apex_boot_completed = false;
+            let mut observed_boot_completed = false;
             let mut watch_ticks: u32 = 0;
             while Instant::now() < deadline {
                 crate::guest::process::supervision::check_interrupted()?;
@@ -2473,6 +2477,7 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                         input_injector = None;
                     }
                 }
+                porter.tick(root, &classpaths, observed_boot_completed);
                 if use_initrc {
                     if let Some(service) = &mut property_service {
                         service.drain_output()?;
@@ -2489,6 +2494,7 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                             .unwrap_or(false)
                     {
                         observed_apex_boot_completed = true;
+                        observed_boot_completed = true;
                         notify_host_boot_completed(host_mount_namespace, system_server_pid);
                     }
                     if service.exited()? {
@@ -2522,6 +2528,7 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                                 println!("GUEST_SYSTEM_READY pid={pid} phase_returned=true");
                             }
                             if boot_hold_deadline.is_none() && system_server_boot_completed(&text, pid) {
+                                observed_boot_completed = true;
                                 println!("GUEST_BOOT_COMPLETED pid={pid} phase_returned=true");
                                 if let Some(secs) = hold_after_boot {
                                     println!("GUEST_HOLD_AFTER_BOOT secs={secs}");
@@ -2605,6 +2612,7 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                     service.tick_diagnostics()?;
                     service.drain_output()?;
                 }
+                porter.tick(root, &classpaths, true);
                 if zygote.exited()? {
                     return Err(io::Error::other("Guest Zygote exited unexpectedly"));
                 }
