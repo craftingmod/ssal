@@ -51,6 +51,14 @@ fn property_service_definitions(
             oneshot: Some(false),
             restart_period: Some(5),
             autostart,
+            sockets: vec![ssal::guest_properties::SocketDefinition {
+                name: "adbd".into(),
+                mode: 0o660,
+                uid: 1000,
+                gid: 1000,
+                context: Some("adbd_socket".into()),
+                seqpacket: true,
+            }],
             ..Default::default()
         });
     }
@@ -117,6 +125,7 @@ fn property_service_definitions(
                 gid: 1000,
                 context: plan
                     .and_then(|p| p.types.contains_key("zygote_socket").then(|| "zygote_socket".into())),
+                seqpacket: false,
             }],
             env,
             env_file: Some("/run/ssal/webview_zygote.env".into()),
@@ -785,6 +794,17 @@ mod tests {
         assert_eq!(defs[0].uid, 0);
         assert_eq!(defs[0].gid, 0);
         assert_eq!(defs[0].oneshot, Some(false));
+        assert_eq!(
+            defs[0].sockets,
+            [ssal::guest_properties::SocketDefinition {
+                name: "adbd".into(),
+                mode: 0o660,
+                uid: 1000,
+                gid: 1000,
+                context: Some("adbd_socket".into()),
+                seqpacket: true,
+            }]
+        );
 
         fs::remove_dir_all(base)
     }
