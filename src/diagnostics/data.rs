@@ -126,7 +126,7 @@ pub fn prepare(root: &Path) -> io::Result<Value> {
         ("app", 0o771, 1000, 1000, "apk_data_file"),
         ("app-staging", 0o771, 1000, 1000, "staging_data_file"),
         ("user", 0o711, 1000, 1000, "system_data_file"),
-        ("user/0", 0o771, 1000, 1000, "system_data_file"),
+        ("data", 0o771, 1000, 1000, "system_data_file"),
         ("user_de", 0o711, 1000, 1000, "system_data_file"),
         ("user_de/0", 0o771, 1000, 1000, "system_data_file"),
         ("misc", 0o1771, 1000, 9998, "system_data_file"),

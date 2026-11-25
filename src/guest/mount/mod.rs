@@ -74,6 +74,64 @@ fn owned_directory(root: &Path, path: &str, mode: u32, uid: u32, gid: u32) -> io
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
 
+fn ensure_user0_ce_layout(data_root: &Path) -> io::Result<()> {
+    directory(data_root, "user", 0o711)?;
+    let data_data = data_root.join("data");
+    let user0 = data_root.join("user/0");
+    match fs::symlink_metadata(&user0) {
+        Ok(meta) if meta.is_dir() => {
+            match fs::symlink_metadata(&data_data) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    fs::rename(&user0, &data_data)?;
+                }
+                Ok(m) if m.is_dir() => {
+                    if fs::read_dir(&data_data)?.next().is_none() {
+                        fs::remove_dir(&data_data)?;
+                        fs::rename(&user0, &data_data)?;
+                    } else {
+                        return Err(io::Error::other(
+                            "both /data/data and /data/user/0 are non-empty directories; refusing ambiguous CE layout migration",
+                        ));
+                    }
+                }
+                Ok(_) => {
+                    return Err(io::Error::other(format!(
+                        "not a real directory: {}",
+                        data_data.display()
+                    )));
+                }
+                Err(e) => return Err(e),
+            }
+            symlink("../data", &user0)?;
+        }
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let target = fs::read_link(&user0)?;
+            if target == Path::new("/data/data") {
+                fs::remove_file(&user0)?;
+                symlink("../data", &user0)?;
+            } else if target != Path::new("../data") {
+                return Err(io::Error::other(format!(
+                    "unexpected /data/user/0 symlink target: {}",
+                    target.display()
+                )));
+            }
+            directory(data_root, "data", 0o771)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            directory(data_root, "data", 0o771)?;
+            symlink("../data", &user0)?;
+        }
+        Ok(_) => {
+            return Err(io::Error::other(format!(
+                "unexpected /data/user/0 file type: {}",
+                user0.display()
+            )));
+        }
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 pub(super) fn same_directory(source: &Path, target: &Path) -> io::Result<()> {
     let a = fs::metadata(source)?;
     let b = fs::metadata(target)?;
@@ -422,12 +480,18 @@ pub(super) fn verify(
             ("misc/apexdata/com.android.permission", 0o700, 1000, 1000),
             ("misc/apexdata/com.android.tethering", 0o771, 1000, 1000),
             ("misc/apexdata/com.android.tethering/netstats", 0o771, 1000, 1000),
+            ("misc/apexdata/com.android.wifi", 0o770, 1000, 1000),
             ("misc/critical-events", 0o771, 1000, 1000),
+            ("misc/wifi", 0o770, 1000, 1000),
             ("misc_ce", 0o1771, 1000, 9998),
+            ("misc_ce/0", 0o711, 0, 0),
+            ("misc_ce/0/apexdata", 0o711, 0, 0),
+            ("misc_ce/0/apexdata/com.android.wifi", 0o770, 1000, 1000),
             ("misc_de", 0o1771, 1000, 9998),
             ("misc_de/0", 0o711, 0, 0),
             ("misc_de/0/apexdata", 0o711, 0, 0),
             ("misc_de/0/apexdata/com.android.permission", 0o700, 1000, 1000),
+            ("misc_de/0/apexdata/com.android.wifi", 0o770, 1000, 1000),
             ("system", 0o775, 1000, 1000),
             ("system/dropbox", 0o700, 1000, 1000),
             ("system/users", 0o775, 1000, 1000),
@@ -437,17 +501,17 @@ pub(super) fn verify(
             ("system_de", 0o770, 1000, 1000),
             ("system_de/0", 0o770, 1000, 1000),
             ("user", 0o711, 1000, 1000),
-            ("user/0", 0o711, 1000, 1000),
             ("user_de", 0o711, 1000, 1000),
             ("user_de/0", 0o711, 1000, 1000),
         ] {
             owned_directory(&root.join("data"), path, mode, uid, gid)?;
         }
+        ensure_user0_ce_layout(&root.join("data"))?;
+        owned_directory(&root.join("data"), "data", 0o771, 1000, 1000)?;
         let media = root.join("data/media");
         for (source, target) in [
-            ("user/0", "data/data"),
             ("user_de/0", "data_mirror/data_de/null/0"),
-            ("user/0", "data_mirror/data_ce/null/0"),
+            ("data", "data_mirror/data_ce/null/0"),
             ("misc/profiles/cur", "data_mirror/cur_profiles"),
             ("misc/profiles/ref", "data_mirror/ref_profiles"),
         ] {
@@ -1039,6 +1103,87 @@ mod tests {
         assert!(!stale.exists());
         assert!(live.exists());
         assert!(unrelated.exists());
+        fs::remove_dir_all(base)?;
+        Ok(())
+    }
+
+    #[test]
+    fn user0_ce_layout_fresh_creates_symlink_and_allows_rename_to_de() -> io::Result<()> {
+        let base = std::env::temp_dir().join(format!("ssal-ce-fresh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let data_root = base.join("data");
+        fs::create_dir_all(data_root.join("user_de/0"))?;
+
+        ensure_user0_ce_layout(&data_root)?;
+
+        let user0_meta = fs::symlink_metadata(data_root.join("user/0"))?;
+        assert!(user0_meta.file_type().is_symlink());
+        assert_eq!(fs::read_link(data_root.join("user/0"))?, Path::new("../data"));
+        assert!(fs::symlink_metadata(data_root.join("data"))?.is_dir());
+        assert_eq!(guest_path(&base, "data/user/0")?, data_root.join("data"));
+
+        // Verify rename between CE (/data/data) and DE (/data/user_de/0) works on same filesystem.
+        fs::create_dir_all(data_root.join("data/com.android.systemui"))?;
+        fs::write(data_root.join("data/com.android.systemui/marker"), b"ok")?;
+        fs::rename(
+            data_root.join("data/com.android.systemui"),
+            data_root.join("user_de/0/com.android.systemui"),
+        )?;
+        assert_eq!(
+            fs::read(data_root.join("user_de/0/com.android.systemui/marker"))?,
+            b"ok"
+        );
+
+        fs::remove_dir_all(base)?;
+        Ok(())
+    }
+
+    #[test]
+    fn user0_ce_layout_migrates_legacy_profile_and_is_idempotent() -> io::Result<()> {
+        let base = std::env::temp_dir().join(format!("ssal-ce-legacy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let data_root = base.join("data");
+        fs::create_dir_all(data_root.join("user/0/com.android.systemui"))?;
+        fs::create_dir_all(data_root.join("data"))?;
+        fs::write(data_root.join("user/0/com.android.systemui/marker"), b"legacy")?;
+
+        ensure_user0_ce_layout(&data_root)?;
+
+        assert!(fs::symlink_metadata(data_root.join("user/0"))?
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_link(data_root.join("user/0"))?, Path::new("../data"));
+        assert_eq!(
+            fs::read(data_root.join("data/com.android.systemui/marker"))?,
+            b"legacy"
+        );
+
+        // Idempotent on subsequent runs.
+        ensure_user0_ce_layout(&data_root)?;
+        assert_eq!(
+            fs::read(data_root.join("data/com.android.systemui/marker"))?,
+            b"legacy"
+        );
+
+        fs::remove_dir_all(base)?;
+        Ok(())
+    }
+
+    #[test]
+    fn user0_ce_layout_rejects_ambiguous_or_unexpected_state() -> io::Result<()> {
+        let base = std::env::temp_dir().join(format!("ssal-ce-err-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let data_root = base.join("data");
+        fs::create_dir_all(data_root.join("user/0/pkg_a"))?;
+        fs::create_dir_all(data_root.join("data/pkg_b"))?;
+
+        assert!(ensure_user0_ce_layout(&data_root).is_err());
+
+        fs::remove_dir_all(&data_root)?;
+        fs::create_dir_all(data_root.join("user"))?;
+        symlink("/tmp/elsewhere", data_root.join("user/0"))?;
+        assert!(ensure_user0_ce_layout(&data_root).is_err());
+
         fs::remove_dir_all(base)?;
         Ok(())
     }
