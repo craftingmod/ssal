@@ -17,6 +17,8 @@ build_jar() { # name source class classpath-args...
 build_jar fork-probe native/fork-probe/dev/ssal/probe/ForkProbe.java dev/ssal/probe/ForkProbe.class
 build_jar input-injector native/input-injector/dev/ssal/input/InputInjector.java dev/ssal/input/InputInjector.class \
     -classpath "$android_jar"
+build_jar surface-signers native/surface-signers/dev/ssal/surface/SurfaceSigners.java dev/ssal/surface/SurfaceSigners.class \
+    -classpath "$android_jar"
 
 wifi_stubs="out/jar-classes/wifi-agent-stubs"
 wifi_classes="out/jar-classes/wifi-agent"

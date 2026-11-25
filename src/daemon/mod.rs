@@ -9,6 +9,7 @@ mod presenter_relay;
 mod profiles;
 mod session;
 pub(crate) mod surface;
+mod surface_admin;
 
 pub(crate) use session::run;
 #[cfg(feature = "phase2c-diagnostic")]

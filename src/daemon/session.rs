@@ -256,6 +256,10 @@ fn handle(
                 Err(e) => reply(&mut stream, false, format!("allow failed: {e}")),
             }
         }
+        "surface-admin" => match super::surface_admin::registration(&root, req.profile_name.as_deref()) {
+            Ok(state) => reply(&mut stream, true, state),
+            Err(error) => reply(&mut stream, false, format!("surface-admin: {error}")),
+        },
         "register-presenter" => {
             let Some(fd) = fd else {
                 return reply(&mut stream, false, "presenter socket fd required");

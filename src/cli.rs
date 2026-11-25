@@ -34,6 +34,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "Allow a Host package UID for presenter socket access",
     ),
     (
+        "surface-admin",
+        "status|grant|revoke",
+        "Manage registration of the installed Host SsalSurface APK",
+    ),
+    (
         "create",
         "IMAGE_NAME [PROFILE_NAME]",
         "Create a profile with independent userdata",
@@ -460,6 +465,7 @@ mod tests {
             let args = match *command {
                 "add" => vec![*command, "image", "/tmp/image.img"],
                 "allow" => vec![*command, "alyac.android.ssalsurface"],
+                "surface-admin" => vec![*command, "status"],
                 "config" => vec![*command, "profile1", "microg", "true"],
                 "create" | "switch" => vec![*command, "image"],
                 "status" | "logs" | "logcat" | "return" | "stop-for-restart" => vec![*command],

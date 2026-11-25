@@ -63,15 +63,15 @@ const entries: { name: string; path: string; mode: number }[] = [
     "fork-probe.jar",
     "input-injector.jar",
     "wifi-agent.jar",
+    "surface-signers.jar",
   ].map((name) => ({
     name: `bin/${name}`,
     path: `out/bin/${name}`,
     mode: name.endsWith(".so") || name.endsWith(".jar") ? 0o100644 : 0o100755,
   })),
 ]
-// Jars are built on the Windows host (build-fork-probe.ps1 / build-input-injector.ps1), not by `bun run build`.
 for (let i = entries.length - 1; i >= 0; i--) {
-  if (entries[i].name.endsWith(".jar") && !existsSync(entries[i].path)) {
+  if (entries[i].name !== "bin/surface-signers.jar" && entries[i].name.endsWith(".jar") && !existsSync(entries[i].path)) {
     console.warn(`Skipping optional ${entries[i].path} (run its scripts/build-rust/*.ps1 to include it)`)
     entries.splice(i, 1)
   }
