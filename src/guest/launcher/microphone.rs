@@ -1,3 +1,4 @@
+use crate::daemon::surface::AllowedApp;
 use ssal::namespace_mounts::Mounts;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -8,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-const APP: &str = "alyac.android.ssalsurface";
 const TIMEOUT: Duration = Duration::from_millis(750);
 const MAX_BYTES: usize = 16_384;
 const INPUT_PROFILE: &str = r#"<profile name="" format="AUDIO_FORMAT_PCM_16_BIT" samplingRates="48000" channelMasks="AUDIO_CHANNEL_IN_MONO"/>"#;
@@ -65,7 +65,7 @@ pub(super) struct Relay {
 }
 
 impl Relay {
-    pub(super) fn start(root: &Path, hal_pid: u32) -> io::Result<Self> {
+    pub(super) fn start(root: &Path, hal_pid: u32, app: AllowedApp) -> io::Result<Self> {
         let path = root.join("run/ssal/mic.sock");
         let (stop, wake) = UnixStream::pair()?;
         wake.set_nonblocking(true)?;
@@ -78,7 +78,7 @@ impl Relay {
         relay.thread = Some(
             thread::Builder::new()
                 .name("ssal-microphone".into())
-                .spawn(move || serve(listener, wake, hal_pid))?,
+                .spawn(move || serve(listener, wake, hal_pid, &app))?,
         );
         fs::set_permissions(&relay.path, fs::Permissions::from_mode(0o600))?;
         // The Guest HAL runs as audioserver. The accepted connection is also checked by PID.
@@ -106,7 +106,7 @@ impl Drop for Relay {
     }
 }
 
-fn serve(listener: UnixListener, stop: UnixStream, hal_pid: u32) {
+fn serve(listener: UnixListener, stop: UnixStream, hal_pid: u32, app: &AllowedApp) {
     let mut fds = [
         libc::pollfd {
             fd: listener.as_raw_fd(),
@@ -133,7 +133,7 @@ fn serve(listener: UnixListener, stop: UnixStream, hal_pid: u32) {
             break;
         };
         if credentials(&guest).is_ok_and(|peer| peer.uid == 1041 && peer.pid as u32 == hal_pid) {
-            let _ = forward(&mut guest, &stop);
+            let _ = forward(&mut guest, &stop, app);
         }
     }
 }
@@ -160,10 +160,7 @@ fn credentials(socket: &UnixStream) -> io::Result<libc::ucred> {
     Ok(creds)
 }
 
-fn forward(guest: &mut UnixStream, stop: &UnixStream) -> io::Result<()> {
-    let packages = fs::read_to_string("/data/system/packages.list")?;
-    let app = crate::daemon::parse_packages_list(&packages, APP)
-        .ok_or_else(|| io::Error::other("Host presenter app is missing"))?;
+fn forward(guest: &mut UnixStream, stop: &UnixStream, app: &AllowedApp) -> io::Result<()> {
     let path = Path::new(&app.socket_path).with_file_name("ssal-mic.sock");
     let mut host = UnixStream::connect(path)?;
     if credentials(&host)?.uid != app.uid {

@@ -144,7 +144,7 @@ fn handle(
             if *guard {
                 return reply(&mut stream, false, "another operation is running");
             }
-            let result = start_session(&root, name, req.debug, &active_guest);
+            let result = start_session(&root, name, req.debug, &active_guest, &relay);
             drop(guard);
             match result {
                 Ok(message) => {
@@ -527,11 +527,20 @@ fn cleanup_guest_scratch(base: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn finish_surface(root: &Path, surface: Option<&super::surface::Session>, success: bool) {
+    if let Some(surface) = surface {
+        if let Err(error) = surface.finish(success) {
+            log(root, &format!("Surface session exit notification failed: {error}"));
+        }
+    }
+}
+
 fn start_session(
     root: &Path,
     name: &str,
     debug: bool,
     active_guest: &ActiveGuest,
+    relay: &super::presenter_relay::RelayHandle,
 ) -> io::Result<String> {
     {
         let guard = active_guest.lock().unwrap();
@@ -551,7 +560,8 @@ fn start_session(
             "profile {name} is not prepared; run 'ssal prepare {name}' first"
         )));
     }
-    let base = root.join("mnt").join(format!("guest-{name}-{}", now()));
+    let session_id = format!("guest-{name}-{}", now());
+    let base = root.join("mnt").join(&session_id);
     fs::create_dir(&base)?;
     fs::create_dir(base.join("system"))?;
     fs::create_dir(base.join("data"))?;
@@ -583,9 +593,30 @@ fn start_session(
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
+    worker.env_remove(super::surface::WORKER_ENV);
+    let surface = match super::surface::Session::start(relay, &session_id) {
+        Ok(surface) => surface,
+        Err(error) => {
+            log(root, &format!("Surface session start notification failed: {error}"));
+            None
+        }
+    };
+    if let Some(surface) = &surface {
+        match serde_json::to_string(surface) {
+            Ok(session) => {
+                worker.env(super::surface::WORKER_ENV, session);
+            }
+            Err(error) => {
+                finish_surface(root, Some(surface), false);
+                let _ = cleanup_guest_scratch(&base);
+                return Err(io::Error::other(error));
+            }
+        }
+    }
     let mut child = match worker.spawn() {
         Ok(child) => child,
         Err(error) => {
+            finish_surface(root, surface.as_ref(), false);
             let _ = cleanup_guest_scratch(&base);
             return Err(error);
         }
@@ -596,6 +627,7 @@ fn start_session(
         let error = io::Error::last_os_error();
         let _ = child.kill();
         let _ = child.wait();
+        finish_surface(root, surface.as_ref(), false);
         let _ = cleanup_guest_scratch(&base);
         return Err(io::Error::other(format!("open Guest pidfd: {error}")));
     }
@@ -622,6 +654,7 @@ fn start_session(
             (Ok(status), Ok(())) if status.success() => Ok(()),
             _ => Err(format!("worker exit={status:?}; scratch cleanup={cleanup:?}")),
         };
+        finish_surface(&root_owned, surface.as_ref(), result.is_ok());
         let mut guard = active_owned.lock().unwrap();
         if status.is_ok() && guard.as_ref().is_some_and(|g| g.pid == pid) {
             *guard = None;

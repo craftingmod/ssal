@@ -1,5 +1,12 @@
 <resources>
     <string name="app_name">SsalSurface</string>
+    <string name="guest_session_channel">Guest OS session</string>
+    <string name="guest_booting">Guest is starting</string>
+    <string name="guest_running">Guest is running</string>
+    <string name="guest_connect">Connect session</string>
+    <string name="guest_ended">Guest session ended</string>
+    <string name="guest_failed">Guest session ended unexpectedly</string>
+    <string name="guest_microphone_active">Microphone in use</string>
     <string name="presenter_disconnected">Display connection lost</string>
     <string name="presenter_waking">Waking display…</string>
     <string name="touch_latency_instructions">Drag across this screen to measure touch latency.</string>

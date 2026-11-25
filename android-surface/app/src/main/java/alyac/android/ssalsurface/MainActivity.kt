@@ -1,13 +1,9 @@
 package alyac.android.ssalsurface
 
-import android.Manifest
 import android.content.BroadcastReceiver
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.ServiceConnection
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Paint
@@ -18,8 +14,6 @@ import android.os.Bundle
 import android.os.FileObserver
 import android.os.Handler
 import android.os.HandlerThread
-import android.os.IBinder
-import android.os.PowerManager
 import android.os.SystemClock
 import android.os.Looper
 import android.util.Log
@@ -46,13 +40,6 @@ private const val TOUCH_LATENCY_TAG = "SsalTouchLatency"
 private const val FRAME_LATENCY_TAG = "SsalFrameLatency"
 
 class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
-    private var microphoneBound = false
-    private val microphoneConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName, service: IBinder) = Unit
-        override fun onServiceDisconnected(name: ComponentName) = Unit
-        override fun onBindingDied(name: ComponentName) = disableMicrophone()
-        override fun onNullBinding(name: ComponentName) = disableMicrophone()
-    }
     private lateinit var surfaceHolder: SurfaceHolder
     private lateinit var displayStatusOverlay: View
     private lateinit var displayStatusLabel: TextView
@@ -122,7 +109,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val state = nativePresenter?.displayState() ?: return
         if (state == lastDisplayState) return
         lastDisplayState = state
-        updateMicrophone()
         val waking = state == NativePresenter.DisplayState.WAKING
         displayStatusLabel.isVisible = state == NativePresenter.DisplayState.DISCONNECTED
         displayStatusOverlay.foreground = if (waking) getDrawable(R.drawable.ic_presenter_power) else null
@@ -137,14 +123,12 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         presenter.requestFrame()
         presenter.sendKey(KeyEvent.KEYCODE_WAKEUP, SystemClock.uptimeMillis())
         updateDisplayStatus()
-        updateMicrophone()
     }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    disableMicrophone()
                     nativePresenter?.sendKey(KeyEvent.KEYCODE_SLEEP, SystemClock.uptimeMillis())
                 }
                 Intent.ACTION_SCREEN_ON -> {
@@ -239,7 +223,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun onPause() {
-        disableMicrophone()
         cancelActiveTouch()
         resumed = false
         vsyncHandler.removeCallbacks(sampleVsync)
@@ -250,26 +233,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         observer = null
         Log.i("SsalPresenter", "Activity paused")
         super.onPause()
-    }
-
-    private fun updateMicrophone() {
-        val shouldBind = resumed && surfaceReady &&
-            lastDisplayState == NativePresenter.DisplayState.SHOWING &&
-            getSystemService(PowerManager::class.java).isInteractive &&
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (!shouldBind) {
-            disableMicrophone()
-        } else if (!microphoneBound) {
-            microphoneBound = bindService(
-                Intent(this, MicrophoneService::class.java), microphoneConnection, BIND_AUTO_CREATE,
-            )
-        }
-    }
-
-    private fun disableMicrophone() {
-        if (!microphoneBound) return
-        microphoneBound = false
-        unbindService(microphoneConnection)
     }
 
     override fun onDestroy() {
@@ -302,14 +265,12 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             reportDisplay()
             nativePresenter?.setSurface(holder.surface, width, height)
         }
-        updateMicrophone()
         updateCanvas()
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         cancelActiveTouch()
         surfaceReady = false
-        disableMicrophone()
         canvasReady = false
         nativePresenter?.setSurface(null, 0, 0)
         Log.i("SsalPresenter", "Surface destroyed")

@@ -1,0 +1,123 @@
+package alyac.android.ssalsurface
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.app.NotificationCompat
+
+internal enum class GuestSessionEvent { START, READY, STOP, FAILED }
+
+internal data class GuestSession(val id: String, val ready: Boolean = false) {
+    val title get() = if (ready) R.string.guest_running else R.string.guest_booting
+
+    fun canConnect(requestedId: String?) = id == requestedId
+
+    companion object {
+        const val EXTRA_ID = "session"
+        private const val READY = "ready"
+
+        private fun preferences(context: Context) =
+            context.getSharedPreferences("guest_session", Context.MODE_PRIVATE)
+
+        fun current(context: Context): GuestSession? {
+            val prefs = preferences(context)
+            return prefs.getString(EXTRA_ID, null)?.let { GuestSession(it, prefs.getBoolean(READY, false)) }
+        }
+
+        fun save(context: Context, session: GuestSession?) {
+            preferences(context).edit()
+                .putString(EXTRA_ID, session?.id)
+                .putBoolean(READY, session?.ready == true)
+                .apply()
+        }
+
+        fun after(current: GuestSession?, event: GuestSessionEvent, id: String): GuestSession? {
+            if (event == GuestSessionEvent.START) return current?.takeIf { it.id == id } ?: GuestSession(id)
+            if (current?.id != id) return current
+            return if (event == GuestSessionEvent.READY) current.copy(ready = true) else null
+        }
+    }
+}
+
+internal object GuestSessionNotifications {
+    const val ID = 1001
+    const val FAILURE_ID = 1002
+    const val STALE_ID = 1003
+    private const val CHANNEL = "ssal_guest_session"
+
+    private fun connectAction(context: Context, session: GuestSession, flags: Int): PendingIntent? {
+        val connect = Intent(context, MicrophoneService::class.java).apply {
+            data = Uri.fromParts("ssal-session", session.id, null)
+            putExtra(GuestSession.EXTRA_ID, session.id)
+        }
+        return PendingIntent.getForegroundService(context, 0, connect, PendingIntent.FLAG_IMMUTABLE or flags)
+    }
+
+    fun cancelConnect(context: Context, session: GuestSession) {
+        connectAction(context, session, PendingIntent.FLAG_NO_CREATE)?.cancel()
+    }
+
+    fun build(
+        context: Context,
+        title: Int,
+        microphoneActive: Boolean = false,
+        connect: GuestSession? = null,
+        ongoing: Boolean = connect == null,
+    ): Notification {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(
+            CHANNEL, context.getString(R.string.guest_session_channel), NotificationManager.IMPORTANCE_LOW,
+        ))
+        val open = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(context.getString(title))
+            .setContentText(if (microphoneActive) context.getString(R.string.guest_microphone_active) else null)
+            .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
+            .setOnlyAlertOnce(true)
+            .setOngoing(ongoing)
+            .setAutoCancel(!ongoing && connect == null)
+        if (connect != null) {
+            notification.addAction(0, context.getString(R.string.guest_connect), connectAction(context, connect, 0))
+        }
+        return notification.build()
+    }
+}
+
+class GuestSessionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (!isOrderedBroadcast) return
+        val id = intent.getStringExtra(GuestSession.EXTRA_ID)?.takeIf { it.isNotEmpty() } ?: return
+        val event = GuestSessionEvent.entries.firstOrNull {
+            intent.action == "alyac.android.ssalsurface.GUEST_SESSION_${it.name}"
+        } ?: return
+        val current = GuestSession.current(context)
+        val next = GuestSession.after(current, event, id)
+        if (next != current) {
+            GuestSession.save(context, next)
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (current != null && current.id != next?.id) {
+                GuestSessionNotifications.cancelConnect(context, current)
+                MicrophoneService.disconnect(current.id)
+                manager.cancel(GuestSessionNotifications.ID)
+            }
+            if (next != null) {
+                manager.cancel(GuestSessionNotifications.FAILURE_ID)
+                if (!MicrophoneService.updateSession(next) && manager.areNotificationsEnabled()) {
+                    manager.notify(GuestSessionNotifications.ID, GuestSessionNotifications.build(context, next.title, connect = next))
+                }
+            } else if (event == GuestSessionEvent.FAILED && manager.areNotificationsEnabled()) {
+                manager.notify(GuestSessionNotifications.FAILURE_ID, GuestSessionNotifications.build(context, R.string.guest_failed, ongoing = false))
+            }
+        }
+        resultCode = Activity.RESULT_OK
+    }
+}

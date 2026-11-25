@@ -3,11 +3,12 @@ use std::fs;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const PRESENTER_ALLOW_FILE: &str = "state/presenter-allow.json";
+const PRESENTER_DISPLAY_FILE: &str = "state/presenter-display.bin";
 const MAX_SCM_FDS: usize = 32;
 const MAX_PAYLOAD_BYTES: usize = 4096;
 const TOUCH_MAGIC_LE: [u8; 4] = 0x53544348u32.to_le_bytes();
@@ -32,6 +33,7 @@ pub(crate) struct RelayHandle {
     composer_fd: Arc<Mutex<Option<Arc<OwnedFd>>>>,
     input_fd: Arc<Mutex<Option<Arc<OwnedFd>>>>,
     app_fd: Arc<Mutex<Option<Arc<OwnedFd>>>>,
+    display: Arc<Mutex<Option<[u8; 20]>>>,
 }
 
 pub(crate) fn valid_package_name(name: &str) -> bool {
@@ -127,6 +129,10 @@ pub(crate) fn allow_package(
     ))
 }
 
+pub(super) fn allowed_apps(relay: &RelayHandle) -> Vec<AllowedApp> {
+    relay.allowlist.lock().unwrap().clone()
+}
+
 fn reset_app(app: &mut Option<Arc<OwnedFd>>) {
     if let Some(fd) = app.take() {
         unsafe { libc::shutdown(fd.as_raw_fd(), libc::SHUT_RDWR) };
@@ -148,6 +154,11 @@ pub(crate) fn set_composer_fd(relay: &RelayHandle, fd: OwnedFd) {
     let fd = Arc::new(fd);
     let mut composer = relay.composer_fd.lock().unwrap();
     let mut app = relay.app_fd.lock().unwrap();
+    if let Some(packet) = *relay.display.lock().unwrap() {
+        if let Err(err) = send_control(&fd, &packet, &[]) {
+            eprintln!("ssald_presenter_cached_display_err={err}");
+        }
+    }
     if let Some(previous) = composer.replace(Arc::clone(&fd)) {
         unsafe { libc::shutdown(previous.as_raw_fd(), libc::SHUT_RDWR) };
     }
@@ -187,11 +198,17 @@ pub(crate) fn register_input(
 
 pub(crate) fn start(root: &Path) -> RelayHandle {
     let initial = load_allowlist(root);
+    let display_path = root.join(PRESENTER_DISPLAY_FILE);
+    let display = fs::read(&display_path)
+        .ok()
+        .as_deref()
+        .and_then(display_packet);
     let handle = RelayHandle {
         allowlist: Arc::new(Mutex::new(initial)),
         composer_fd: Arc::new(Mutex::new(None)),
         input_fd: Arc::new(Mutex::new(None)),
         app_fd: Arc::new(Mutex::new(None)),
+        display: Arc::new(Mutex::new(display)),
     };
     let connector_handle = handle.clone();
     std::thread::Builder::new()
@@ -206,7 +223,7 @@ pub(crate) fn start(root: &Path) -> RelayHandle {
     let input_handle = handle.clone();
     std::thread::Builder::new()
         .name("ssal-input-pump".into())
-        .spawn(move || input_pump_loop(input_handle))
+        .spawn(move || input_pump_loop(input_handle, display_path))
         .expect("spawn presenter input pump thread");
     handle
 }
@@ -556,8 +573,21 @@ fn valid_input_packet(packet: &[u8]) -> bool {
             || (packet.len() == INPUT_HEADER_BYTES && packet[..4] == KEY_MAGIC_LE))
 }
 
-fn input_pump_loop(relay: RelayHandle) {
+fn display_packet(packet: &[u8]) -> Option<[u8; 20]> {
+    let packet: [u8; 20] = packet.try_into().ok()?;
+    let [version, width, height, refresh] = [4, 8, 12, 16]
+        .map(|offset| u32::from_le_bytes(packet[offset..offset + 4].try_into().unwrap()));
+    (packet.starts_with(&DISPLAY_MAGIC_LE)
+        && version == 1
+        && (1..=4096).contains(&width)
+        && (1..=4096).contains(&height)
+        && (30_000..=240_000).contains(&refresh))
+        .then_some(packet)
+}
+
+fn input_pump_loop(relay: RelayHandle, display_path: PathBuf) {
     let mut buf = [0u8; MAX_TOUCH_PACKET_BYTES];
+    let mut saved_display = *relay.display.lock().unwrap();
 
     loop {
         let Some(app_fd) = relay.app_fd.lock().unwrap().clone() else {
@@ -649,12 +679,13 @@ fn input_pump_loop(relay: RelayHandle) {
             }
             let len = n as usize;
             let packet = &buf[..len];
+            let display = fds.is_empty().then(|| display_packet(packet)).flatten();
             let release = len == 16 && packet.starts_with(&RELEASE_MAGIC) && fds.len() <= 1;
             let control = fds.is_empty()
                 && (packet == b"Q"
                     || packet == b"R"
                     || packet == b"F"
-                    || (len == 20 && packet.starts_with(&DISPLAY_MAGIC_LE))
+                    || display.is_some()
                     || (len == 16 && packet.starts_with(&VSYNC_MAGIC_LE)));
             if release || control {
                 let composer = {
@@ -666,12 +697,21 @@ fn input_pump_loop(relay: RelayHandle) {
                     {
                         break;
                     }
+                    if let Some(display) = display {
+                        *relay.display.lock().unwrap() = Some(display);
+                    }
                     composer.clone()
                 };
                 if let Some(vc_fd) = composer {
                     let raw_fds: Vec<_> = fds.iter().map(AsRawFd::as_raw_fd).collect();
                     if let Err(err) = send_control(&vc_fd, packet, &raw_fds) {
                         eprintln!("ssald_presenter_control_err={err}");
+                    }
+                }
+                if let Some(display) = display.filter(|display| Some(*display) != saved_display) {
+                    match super::atomic(&display_path, &display) {
+                        Ok(()) => saved_display = Some(display),
+                        Err(err) => eprintln!("ssald_presenter_save_display_err={err}"),
                     }
                 }
                 continue;
@@ -718,6 +758,7 @@ mod tests {
             composer_fd: Default::default(),
             input_fd: Default::default(),
             app_fd: Default::default(),
+            display: Default::default(),
         };
         let (control, server) = UnixStream::pair()?;
         let (mut injector, fd) = UnixStream::pair()?;
@@ -750,6 +791,22 @@ mod tests {
         assert!(valid_input_packet(&packet));
         packet[..4].fill(0);
         assert!(!valid_input_packet(&packet[..INPUT_HEADER_BYTES]));
+    }
+
+    #[test]
+    fn caches_only_valid_display_packets() {
+        let packet: [u8; 20] = [0x5344_4953u32, 1, 1440, 3120, 119_880]
+            .map(u32::to_le_bytes)
+            .concat()
+            .try_into()
+            .unwrap();
+        assert_eq!(display_packet(&packet), Some(packet));
+        assert_eq!(display_packet(&packet[..19]), None);
+        for offset in [0, 4, 8, 12, 16] {
+            let mut invalid = packet;
+            invalid[offset..offset + 4].fill(0);
+            assert_eq!(display_packet(&invalid), None);
+        }
     }
 
     #[test]

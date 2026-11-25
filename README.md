@@ -1,9 +1,13 @@
 # SSAL: Stacked System Abstraction Layer
 > The name came first. The acronym came later.
 
-![Showcase Ssal](./docs/assets/display.jpg)
+![SSAL icon](./docs/assets/ssal_back.svg)
 
 SSAL is a Rust-based native Android OS virtualization layer powered by KernelSU.
+
+----
+
+![Showcase Ssal](./docs/assets/display.jpg)
 
 It runs a guest Android system, such as LineageOS **in Host OS**.
 

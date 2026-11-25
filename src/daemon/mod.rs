@@ -6,9 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod images;
 mod presenter_relay;
-pub(crate) use presenter_relay::parse_packages_list;
 mod profiles;
 mod session;
+pub(crate) mod surface;
 
 pub(crate) use session::run;
 #[cfg(feature = "phase2c-diagnostic")]

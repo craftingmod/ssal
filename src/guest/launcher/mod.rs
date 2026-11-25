@@ -1327,52 +1327,6 @@ fn preopt_system_apps(
     Ok(())
 }
 
-fn notify_host_boot_completed(_host_mount_namespace: &Path, pid: Option<u32>) {
-    let message = match pid {
-        Some(pid) => format!("ApexService::markBootCompleted (system_server pid={pid})"),
-        None => "ApexService::markBootCompleted".to_string(),
-    };
-    let host_ns_path = "/proc/1/ns/mnt";
-    let Ok(host_mnt) = File::open(host_ns_path) else {
-        eprintln!("Guest host notify failed: open {host_ns_path}");
-        return;
-    };
-    let host_fd = host_mnt.as_raw_fd();
-    let mut command = std::process::Command::new("/system/bin/cmd");
-    command.args([
-        "activity",
-        "broadcast",
-        "-a",
-        "alyac.android.ssalsurface.ACTION_GUEST_BOOT_COMPLETED",
-        "-n",
-        "alyac.android.ssalsurface/.BootDebugNotificationReceiver",
-        "--es",
-        "message",
-        &message,
-    ]);
-    unsafe {
-        command.pre_exec(move || {
-            if libc::setns(host_fd, libc::CLONE_NEWNS) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    match command.output() {
-        Ok(output) => {
-            println!(
-                "GUEST_HOST_NOTIFY status={} stdout={} stderr={}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout).trim(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        Err(error) => {
-            eprintln!("Guest host notify spawn failed: {error}");
-        }
-    }
-}
-
 fn system_server_boot_completed(stderr: &str, pid: u32) -> bool {
     let pid = pid.to_string();
     stderr.lines().any(|line| {
@@ -1411,6 +1365,7 @@ pub(crate) fn verify(
     profile_dir: &Path,
     admission: &mut Option<File>,
 ) -> io::Result<()> {
+    let surface = crate::daemon::surface::Session::worker();
     let start_system_server = system_server_requested(
         phase7a,
         ssal::guest_policy::runtime::load(root)?.is_some(),
@@ -2129,9 +2084,11 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                 vaudio.wait_text(
                     "guest_hwbinder_registered=android.hardware.audio@7.0::IDevicesFactory/default",
                 )?;
-                match microphone::Relay::start(root, vaudio.pid()) {
-                    Ok(relay) => _microphone = Some(relay),
-                    Err(err) => eprintln!("Guest microphone relay unavailable: {err}"),
+                if let Some(surface) = &surface {
+                    match microphone::Relay::start(root, vaudio.pid(), surface.app.clone()) {
+                        Ok(relay) => _microphone = Some(relay),
+                        Err(err) => eprintln!("Guest microphone relay unavailable: {err}"),
+                    }
                 }
                 boot_services.push(vaudio);
                 boot_services.push(Service::start(
@@ -2606,7 +2563,11 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                     {
                         observed_apex_boot_completed = true;
                         observed_boot_completed = true;
-                        notify_host_boot_completed(host_mount_namespace, system_server_pid);
+                        if let Some(surface) = &surface {
+                            if let Err(error) = surface.ready() {
+                                eprintln!("Surface session ready notification failed: {error}");
+                            }
+                        }
                     }
                     if service.exited()? {
                         return Err(io::Error::other("Guest apexservice exited during SystemServer residence"));

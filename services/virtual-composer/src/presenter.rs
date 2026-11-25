@@ -160,6 +160,9 @@ impl PresenterBridge {
                         }
                     }
                     let rx_fd = dup_fd(owned.as_raw_fd());
+                    if let Some(mode) = initial_display_mode(&owned) {
+                        display_modes.lock().unwrap().active = mode;
+                    }
                     let init_gen = generation.fetch_add(1, Ordering::AcqRel) + 1;
                     {
                         let mut guard = peer.lock().unwrap();
@@ -864,6 +867,23 @@ fn apply_refresh_rate_settings(refresh_mhz: u32) {
     }
 }
 
+fn initial_display_mode(fd: &OwnedFd) -> Option<DisplayMode> {
+    let mut packet = [0u8; 21];
+    // Leave the packet queued so the control loop also applies its refresh rate to Android.
+    let len = unsafe {
+        libc::recv(
+            fd.as_raw_fd(),
+            packet.as_mut_ptr().cast(),
+            packet.len(),
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    if len != 20 {
+        return None;
+    }
+    parse_display_mode(&packet[..20])
+}
+
 fn parse_display_info(packet: &[u8]) -> Option<(DisplayMode, u32)> {
     let [magic, version, width, height, refresh] = packet.as_chunks::<4>().0 else {
         return None;
@@ -934,6 +954,31 @@ mod tests {
         assert_eq!(parse_display_mode(&packet[..19]), None);
         packet[16..].copy_from_slice(&0u32.to_le_bytes());
         assert_eq!(parse_display_mode(&packet), None);
+    }
+
+    #[test]
+    fn queued_display_mode_is_available_before_the_control_loop() -> std::io::Result<()> {
+        use std::os::unix::net::UnixDatagram;
+
+        let (host, composer) = UnixDatagram::pair()?;
+        let composer = OwnedFd::from(composer);
+        assert_eq!(initial_display_mode(&composer), None);
+        let words = [DISPLAY_MAGIC, PACKET_VERSION, 1440, 3120, 119_880].map(u32::to_le_bytes);
+        let packet = words.as_flattened();
+        host.send(packet)?;
+        assert_eq!(
+            initial_display_mode(&composer),
+            Some(DisplayMode {
+                width: 1440,
+                height: 3120,
+                period_ns: 8_341_675,
+            })
+        );
+        let mut received = [0u8; 20];
+        let (len, fds) = release::recv(composer.as_raw_fd(), &mut received)?.unwrap();
+        assert_eq!(&received[..len], packet);
+        assert!(fds.is_empty());
+        Ok(())
     }
 
     #[test]
