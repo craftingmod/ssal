@@ -86,5 +86,5 @@ if [[ "$build_target" == all || "$build_target" == native ]]; then
         native/binder-probe/netd-client-wrap.c -ldl -o out/bin/ssal-netd-client.so
     "$android_ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang" \
         -shared -fPIC -Os -Wall -Wextra -Werror native/binder-probe/log-to-stderr.c \
-        -llog -o out/bin/ssal-phase2-log.so
+        -llog -ldl -o out/bin/ssal-phase2-log.so
 fi

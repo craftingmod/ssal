@@ -7,6 +7,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 const PROPERTY_SERVICE_CONTEXT: &[u8] = b"u:r:ssal_property:s0\0";
+const LOGD_UID: u32 = 1036;
+const LOGD_SOCKETS: [(&str, u32); 3] = [("logd", 0o666), ("logdr", 0o666), ("logdw", 0o222)];
 
 fn property_service_definitions(
     root: &Path,
@@ -14,6 +16,37 @@ fn property_service_definitions(
     graphics_system_server: bool,
 ) -> Vec<ssal::guest_properties::ServiceDefinition> {
     let mut services = Vec::new();
+    if root.join("system/bin/logd").is_file()
+        && plan.is_some_and(|plan| {
+            plan.types.contains_key("logd")
+                && LOGD_SOCKETS.iter().all(|(name, _)| {
+                    plan.types.contains_key(&format!("{name}_socket"))
+                })
+        })
+    {
+        services.push(ssal::guest_properties::ServiceDefinition {
+            name: "logd".into(),
+            executable: "/system/bin/logd".into(),
+            uid: LOGD_UID,
+            gid: LOGD_UID,
+            domain: "logd".into(),
+            oneshot: Some(false),
+            autostart: true,
+            sockets: LOGD_SOCKETS.iter().map(|&(name, mode)| {
+                ssal::guest_properties::SocketDefinition {
+                    name: name.into(),
+                    mode,
+                    uid: LOGD_UID,
+                    gid: LOGD_UID,
+                    context: Some(format!("{name}_socket")),
+                    seqpacket: name == "logdr",
+                    datagram: name == "logdw",
+                    use_service_context: true,
+                }
+            }).collect(),
+            ..Default::default()
+        });
+    }
     let has_bootanim_domain = plan.is_some_and(|p| p.types.contains_key("bootanim"));
     if graphics_system_server
         && has_bootanim_domain
@@ -58,6 +91,7 @@ fn property_service_definitions(
                 gid: 1000,
                 context: Some("adbd_socket".into()),
                 seqpacket: true,
+                ..Default::default()
             }],
             ..Default::default()
         });
@@ -126,6 +160,7 @@ fn property_service_definitions(
                 context: plan
                     .and_then(|p| p.types.contains_key("zygote_socket").then(|| "zygote_socket".into())),
                 seqpacket: false,
+                ..Default::default()
             }],
             env,
             env_file: Some("/run/ssal/webview_zygote.env".into()),
@@ -168,6 +203,8 @@ fn guest_build_props(
     let arch = guest_arch();
     let mut build_props: Vec<String> = [
         "servicemanager.ready=false",
+        "ro.logd.kernel=false",
+        "ro.logd.auditd=false",
         // This worker starts only app_process64; ZygoteInit otherwise waits 60s for a secondary.
         "ro.product.cpu.abilist=arm64-v8a",
         "ro.product.cpu.abilist64=arm64-v8a",
@@ -326,6 +363,15 @@ pub(crate) fn start_property_service(
         plan.as_ref(),
         crate::guest::launcher::graphics_system_server_requested(),
     );
+    if services.iter().any(|service| service.name == "logd") {
+        for path in ["dev/kmsg", "dev/trusty-log0"] {
+            match fs::symlink_metadata(root.join(path)) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+                Ok(_) => return Err(io::Error::other(format!("Unexpected Guest log source: /{path}"))),
+            }
+        }
+    }
     if !services.is_empty() {
         config["services"] = serde_json::to_value(&services)?;
     }
@@ -449,7 +495,11 @@ pub(crate) fn start_property_service(
         .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
         .collect::<io::Result<Vec<_>>>()?;
     socket_entries.sort();
-    if socket_entries != ["property_service", "property_service_for_system"] {
+    let mut expected_sockets = vec!["property_service", "property_service_for_system"];
+    expected_sockets.extend(services.iter().filter(|service| service.autostart)
+        .flat_map(|service| service.sockets.iter().map(|socket| socket.name.as_str())));
+    expected_sockets.sort_unstable();
+    if socket_entries != expected_sockets {
         return Err(io::Error::other(format!(
             "unexpected Guest /dev/socket entries: {socket_entries:?}"
         )));
@@ -738,6 +788,35 @@ mod tests {
     }
 
     #[test]
+    fn registers_unprivileged_logd_with_three_private_sockets() -> io::Result<()> {
+        let base = std::env::temp_dir().join(format!("ssal-logd-svc-{}", std::process::id()));
+        let bin = base.join("system/bin");
+        fs::create_dir_all(&bin)?;
+        fs::write(bin.join("logd"), b"stub")?;
+        let inputs = std::collections::BTreeMap::from([(
+            "system/etc/selinux/plat_sepolicy.cil".into(),
+            "(type logd) (type logd_socket) (type logdr_socket) (type logdw_socket)".into(),
+        )]);
+        let plan = ssal::guest_policy::generate("p0001", &inputs)?;
+
+        assert!(property_service_definitions(&base, None, false).is_empty());
+        let defs = property_service_definitions(&base, Some(&plan), false);
+        assert_eq!(defs.len(), 1);
+        let logd = &defs[0];
+        assert!(logd.autostart);
+        assert_eq!((logd.uid, logd.gid), (1036, 1036));
+        assert!(logd.capabilities.is_empty());
+        assert_eq!(logd.sockets.iter().map(|socket| {
+            (socket.name.as_str(), socket.mode, socket.seqpacket, socket.datagram)
+        }).collect::<Vec<_>>(), [
+            ("logd", 0o666, false, false),
+            ("logdr", 0o666, true, false),
+            ("logdw", 0o222, false, true),
+        ]);
+        fs::remove_dir_all(base)
+    }
+
+    #[test]
     fn registers_bootanim_service_only_for_graphics_sessions_with_binary_and_domain() -> io::Result<()>
     {
         let base = std::env::temp_dir().join(format!("ssal-bootanim-svc-{}", std::process::id()));
@@ -803,6 +882,7 @@ mod tests {
                 gid: 1000,
                 context: Some("adbd_socket".into()),
                 seqpacket: true,
+                ..Default::default()
             }]
         );
 

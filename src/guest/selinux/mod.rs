@@ -13,7 +13,7 @@ pub mod native;
 pub mod runtime;
 mod symbols;
 
-const VERSION: u32 = 96;
+const VERSION: u32 = 98;
 
 const HOST_MLS_ATTRIBUTES: &[&str] = &[
     "mlstrustedsubject",
@@ -787,6 +787,9 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
         "properties_serial",
         "property_socket",
         "lmkd_socket",
+        "logd_socket",
+        "logdr_socket",
+        "logdw_socket",
         "statsdw_socket",
         "dnsproxyd_socket",
     ] {
@@ -1246,7 +1249,7 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
             &[init, init, "fifo_file", "create"],
         );
         plan.rules.insert(rule);
-        for domain in ["shell", "mediaswcodec", "bootanim", "webview_zygote"] {
+        for domain in ["shell", "mediaswcodec", "bootanim", "webview_zygote", "logd"] {
             if let Some(target) = plan.types.get(domain) {
                 // Guest system mounts remain nosuid; permit only the explicit Guest domain transition.
                 let rule = format!("allow {init} {target} process2 {{ nosuid_transition }}");
@@ -1260,7 +1263,7 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
                 plan.rules.insert(rule);
             }
         }
-        for socket in ["zygote_socket", "adbd_socket"] {
+        for socket in ["zygote_socket", "adbd_socket", "logd_socket", "logdr_socket", "logdw_socket"] {
             let Some(socket) = plan.types.get(socket) else {
                 continue;
             };
@@ -1274,6 +1277,19 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
                     &[init, socket, "sock_file", permission],
                 );
                 plan.rules.insert(rule);
+            }
+        }
+        if let Some(logd) = plan.types.get("logd") {
+            for (class, permissions) in [
+                ("unix_stream_socket", &["create", "bind"][..]),
+                ("unix_dgram_socket", &["create", "bind", "setopt"][..]),
+            ] {
+                for permission in permissions {
+                    let rule = format!("allow {init} {logd} {class} {{ {permission} }}");
+                    native::record(&mut native_rules, rule.clone(), 1, 1,
+                        &[init, logd, class, permission]);
+                    plan.rules.insert(rule);
+                }
             }
         }
         if let Some(adbd) = plan.types.get("adbd") {
@@ -1491,6 +1507,56 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
                 1,
                 &[system_server, composer, "fd", "use"],
             );
+        }
+    }
+    // system_server can inherit unix_dgram_socket FDs created by zygote.
+    if let (Some(system_server), Some(zygote)) =
+        (plan.types.get("system_server"), plan.types.get("zygote"))
+    {
+        let permissions = [
+            "read", "write", "getattr", "setattr", "getopt", "setopt", "shutdown", "append",
+            "bind", "connect", "sendto", "ioctl",
+        ];
+        let rule = format!(
+            "allow {system_server} {zygote} unix_dgram_socket {{ {} }}",
+            permissions.join(" ")
+        );
+        if plan.rules.insert(rule.clone()) {
+            for permission in permissions {
+                native::record(
+                    &mut native_rules,
+                    rule.clone(),
+                    1,
+                    1,
+                    &[system_server, zygote, "unix_dgram_socket", permission],
+                );
+            }
+        }
+    }
+    // Host logd.auditd inspects /proc/<pid> of Guest domains when logging audit events.
+    if active_attributes.contains("domain") {
+        if let Some(domain) = plan.attributes.get("domain") {
+            for (class, permissions) in [
+                ("dir", &["getattr", "open", "read", "search"][..]),
+                ("file", &["getattr", "open", "read"][..]),
+                ("lnk_file", &["getattr", "read"][..]),
+            ] {
+                let rule = format!(
+                    "allow logd {domain} {class} {{ {} }}",
+                    permissions.join(" ")
+                );
+                if plan.rules.insert(rule.clone()) {
+                    for permission in permissions {
+                        native::record(
+                            &mut native_rules,
+                            rule.clone(),
+                            1,
+                            1,
+                            &["logd", domain, class, permission],
+                        );
+                    }
+                }
+            }
         }
     }
     if active_attributes.contains("appdomain") {
@@ -1785,6 +1851,9 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
         "netd_exec",
         "lmkd_exec",
         "lmkd_socket",
+        "logd_socket",
+        "logdr_socket",
+        "logdw_socket",
         "statsdw_socket",
         "dnsproxyd_socket",
         "audioserver_exec",
@@ -2612,6 +2681,8 @@ mod tests {
             let fields: Vec<_> = rule.split_whitespace().collect();
             if fields[0] == "typeattribute" {
                 assert!(fields[2].starts_with("ssal_p0002_"));
+            } else if fields[0] == "allow" && fields[1] == "logd" {
+                assert!(fields[2].starts_with("ssal_p0002_"));
             } else {
                 assert!(fields[1].starts_with("ssal_p0002_"));
             }
@@ -3000,6 +3071,40 @@ mod tests {
         assert!(plan.native_rules.contains_key(expected_mls));
         assert!(plan.rules.contains(expected_av));
         assert!(plan.native_rules.contains_key(expected_av));
+        Ok(())
+    }
+
+    #[test]
+    fn system_server_can_use_zygote_unix_dgram_sockets() -> io::Result<()> {
+        let files = BTreeMap::from([(
+            "system/etc/selinux/plat_sepolicy.cil".into(),
+            "(type system_server) (type zygote)".into(),
+        )]);
+        let plan = generate("p0002", &files)?;
+        let expected = "allow ssal_p0002_system_server ssal_p0002_zygote unix_dgram_socket { read write getattr setattr getopt setopt shutdown append bind connect sendto ioctl }";
+        assert!(plan.rules.contains(expected), "missing rule: {expected}");
+        assert_eq!(plan.native_rules[expected].len(), 12);
+        Ok(())
+    }
+
+    #[test]
+    fn host_logd_can_inspect_guest_domain_proc() -> io::Result<()> {
+        let files = BTreeMap::from([(
+            "system/etc/selinux/plat_sepolicy.cil".into(),
+            "(type system_server) (type binder_device) (typeattribute domain) (typeattributeset domain (system_server)) (allow domain binder_device (chr_file (read)))".into(),
+        )]);
+        let plan = generate("p0002", &files)?;
+        for expected in [
+            "allow logd ssal_p0002_domain dir { getattr open read search }",
+            "allow logd ssal_p0002_domain file { getattr open read }",
+            "allow logd ssal_p0002_domain lnk_file { getattr read }",
+        ] {
+            assert!(plan.rules.contains(expected), "missing rule: {expected}");
+            assert!(
+                plan.native_rules.contains_key(expected),
+                "missing native rule: {expected}"
+            );
+        }
         Ok(())
     }
 }

@@ -79,6 +79,11 @@ impl Service {
         command.stdin(input);
         if !rust_service && name != "memory-probe" {
             command.env("LD_PRELOAD", "/run/ssal/ssal-phase2-log.so");
+            if fs::symlink_metadata(root.join("dev/socket/logdw"))
+                .is_ok_and(|metadata| metadata.file_type().is_socket())
+            {
+                command.env("SSAL_GUEST_LOGD", "1");
+            }
         }
         for (key, value) in env {
             command.env(key, value);

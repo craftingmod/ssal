@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_RESTART_PERIOD: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SocketDefinition {
     pub name: String,
@@ -24,6 +24,10 @@ pub struct SocketDefinition {
     pub context: Option<String>,
     #[serde(default)]
     pub seqpacket: bool,
+    #[serde(default)]
+    pub datagram: bool,
+    #[serde(default)]
+    pub use_service_context: bool,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -150,10 +154,11 @@ struct ResolvedSocket {
     uid: u32,
     gid: u32,
     context: Option<String>,
-    seqpacket: bool,
+    kind: libc::c_int,
+    use_service_context: bool,
 }
 
-fn bind_seqpacket(path: &std::ffi::CStr) -> io::Result<OwnedFd> {
+fn bind_service_socket(path: &std::ffi::CStr, kind: libc::c_int) -> io::Result<OwnedFd> {
     let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     let bytes = path.to_bytes_with_nul();
     if bytes.len() > address.sun_path.len() {
@@ -166,12 +171,26 @@ fn bind_seqpacket(path: &std::ffi::CStr) -> io::Result<OwnedFd> {
     for (target, &byte) in address.sun_path.iter_mut().zip(bytes) {
         *target = byte as libc::c_char;
     }
-    let raw =
-        unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
+    let raw = unsafe { libc::socket(libc::AF_UNIX, kind | libc::SOCK_CLOEXEC, 0) };
     if raw < 0 {
         return Err(io::Error::last_os_error());
     }
     let socket = unsafe { OwnedFd::from_raw_fd(raw) };
+    if kind == libc::SOCK_DGRAM {
+        let enabled: libc::c_int = 1;
+        if unsafe {
+            libc::setsockopt(
+                raw,
+                libc::SOL_SOCKET,
+                libc::SO_PASSCRED,
+                (&raw const enabled).cast(),
+                std::mem::size_of_val(&enabled) as libc::socklen_t,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
     let length = std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len();
     if unsafe {
         libc::bind(
@@ -336,7 +355,7 @@ impl Service {
                             return Err(error);
                         }
                     }
-                    let socket_context = if spec.seqpacket {
+                    let socket_context = if spec.use_service_context {
                         Some(&context)
                     } else {
                         spec.context.as_ref()
@@ -347,11 +366,11 @@ impl Service {
                     if let Some(context) = &spec.context {
                         fs::write("/proc/thread-self/attr/fscreate", format!("{context}\0"))?;
                     }
-                    // adbd listens on the inherited SEQPACKET fd itself.
-                    let bound: OwnedFd = if spec.seqpacket {
-                        bind_seqpacket(&cpath)?
-                    } else {
+                    // Keep existing pre-listened stream sockets for services that expect them.
+                    let bound: OwnedFd = if spec.kind == libc::SOCK_STREAM && !spec.use_service_context {
                         UnixListener::bind(&path)?.into()
+                    } else {
+                        bind_service_socket(&cpath, spec.kind)?
                     };
                     if socket_context.is_some() {
                         fs::write("/proc/thread-self/attr/sockcreate", b"\0")?;
@@ -549,6 +568,7 @@ impl Registry {
                     || socket.mode > 0o7777
                     || socket.uid == u32::MAX
                     || socket.gid == u32::MAX
+                    || (socket.seqpacket && socket.datagram)
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
@@ -583,7 +603,14 @@ impl Registry {
                     uid: socket.uid,
                     gid: socket.gid,
                     context,
-                    seqpacket: socket.seqpacket,
+                    kind: if socket.seqpacket {
+                        libc::SOCK_SEQPACKET
+                    } else if socket.datagram {
+                        libc::SOCK_DGRAM
+                    } else {
+                        libc::SOCK_STREAM
+                    },
+                    use_service_context: socket.seqpacket || socket.use_service_context,
                 });
             }
             let name = definition.name.clone();
@@ -804,7 +831,7 @@ mod tests {
         let root = super::super::tests::temp_dir("adbd-socket");
         let path = root.join("adbd");
         let cpath = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
-        let socket = bind_seqpacket(&cpath)?;
+        let socket = bind_service_socket(&cpath, libc::SOCK_SEQPACKET)?;
         let mut kind: libc::c_int = 0;
         let mut length = std::mem::size_of_val(&kind) as libc::socklen_t;
         let result = unsafe {
@@ -819,6 +846,25 @@ mod tests {
         assert_eq!(result, 0);
         assert_eq!(kind, libc::SOCK_SEQPACKET);
         assert_eq!(unsafe { libc::listen(socket.as_raw_fd(), 4) }, 0);
+        fs::remove_file(path)?;
+        fs::remove_dir(root)
+    }
+
+    #[test]
+    fn datagram_socket_receives_credentials_for_android_log_writers() -> io::Result<()> {
+        let root = super::super::tests::temp_dir("logdw-socket");
+        let path = root.join("logdw");
+        let cpath = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
+        let socket = bind_service_socket(&cpath, libc::SOCK_DGRAM)?;
+        let mut enabled: libc::c_int = 0;
+        let mut length = std::mem::size_of_val(&enabled) as libc::socklen_t;
+        assert_eq!(unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PASSCRED,
+                (&raw mut enabled).cast(), &raw mut length,
+            )
+        }, 0);
+        assert_eq!(enabled, 1);
         fs::remove_file(path)?;
         fs::remove_dir(root)
     }

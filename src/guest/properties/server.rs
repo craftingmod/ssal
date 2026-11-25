@@ -342,6 +342,7 @@ pub(super) fn serve(
         }
     };
     let result: io::Result<()> = (|| {
+        services.start_autostart(properties)?;
         println!("{{\"event\":\"guest_property_service_ready\",\"persistent_file\":\"/data/property/persistent_properties\",\"sockets\":[\"property_service\",\"property_service_for_system\"]}}");
         loop {
             services.tick(properties)?;

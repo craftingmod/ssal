@@ -40,7 +40,7 @@ cargo build --locked --release --target aarch64-linux-android --bin ssal-art-exe
 install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal-art-exec-proc" out/bin/ssal-art-exec-proc
 "$ssal_ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang" \
     -shared -fPIC -Os -Wall -Wextra -Werror native/binder-probe/log-to-stderr.c \
-    -llog -o out/bin/ssal-phase2-log.so
+    -llog -ldl -o out/bin/ssal-phase2-log.so
 "$ssal_ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang++" \
     -std=c++17 -Wall -Wextra -Werror -fno-rtti -fno-exceptions -fPIE -pie \
     -I "$ssal_headers/frameworks/native/libs/binder/include" \

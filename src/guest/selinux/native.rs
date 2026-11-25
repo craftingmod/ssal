@@ -80,7 +80,8 @@ impl PolicyCommand {
     fn owned(&self, prefix: &str) -> bool {
         let guest = |i: usize| self.args[i].starts_with(prefix);
         match self.cmd {
-            1 | 2 => guest(0),
+            1 => guest(0) || (self.subcmd == 1 && self.args[0] == "logd" && guest(1)),
+            2 => guest(0),
             4 => guest(0) && guest(1),
             5 => {
                 guest(1)
@@ -448,5 +449,26 @@ mod tests {
         assert!(valid_range("0x0000-0xffff"));
         assert!(!valid_range("0xffff-0x0000"));
         Ok(())
+    }
+
+    #[test]
+    fn allow_owned_permits_host_logd_targeting_guest_only() {
+        let allowed = PolicyCommand {
+            cmd: 1,
+            subcmd: 1,
+            args: ["logd", "ssal_p0001_domain", "dir", "search"]
+                .map(String::from)
+                .to_vec(),
+        };
+        assert!(allowed.owned("ssal_p0001_"));
+
+        let host_to_host = PolicyCommand {
+            cmd: 1,
+            subcmd: 1,
+            args: ["logd", "vendor_file", "dir", "search"]
+                .map(String::from)
+                .to_vec(),
+        };
+        assert!(!host_to_host.owned("ssal_p0001_"));
     }
 }
