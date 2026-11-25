@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod images;
 mod presenter_relay;
+pub(crate) use presenter_relay::parse_packages_list;
 mod profiles;
 mod session;
 

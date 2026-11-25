@@ -1,4 +1,4 @@
-// Guest Silent Virtual HIDL 7.0 Audio HAL (IDevicesFactory + IEffectsFactory).
+// Guest Virtual HIDL 7.0 Audio HAL (IDevicesFactory + IEffectsFactory).
 #include "../hwbinder/hwbinder.h"
 #include "fmq.h"
 #include <fcntl.h>
@@ -465,6 +465,8 @@ private:
     std::mutex mutex_;
 };
 
+#include "stream_in.h"
+
 class VirtualPrimaryDevice : public BHwBinder {
 public:
     status_t onTransact(uint32_t code, const Parcel& data, Parcel* reply, uint32_t,
@@ -479,14 +481,23 @@ public:
             return handleIBase(code, data, reply, kChain, 3, cb);
         }
         if (!data.enforceInterface(kChain[code <= 25 ? 1 : 0])) return ssal::BAD_TYPE;
+        if ((code == 4 || code == 10) && !trustedMicCaller(data)) return -EACCES;
         writeToParcel(Status::ok(), reply);
         switch (code) {
             case 3:  reply->writeInt32(0); rc = reply->writeFloat(1.0f); break; // getMasterVolume
+            case 4: { // setMicMute
+                bool muted = false;
+                if (data.readBool(&muted) != OK) return ssal::BAD_VALUE;
+                micMuted.store(muted);
+                rc = reply->writeInt32(0);
+                break;
+            }
             case 5:  // getMicMute
+                reply->writeInt32(0); rc = reply->writeBool(micMuted.load()); break;
             case 7:  // getMasterMute
                 reply->writeInt32(0); rc = reply->writeBool(false); break;
             case 8:  // getInputBufferSize
-                reply->writeInt32(0); rc = reply->writeUint64(4096); break;
+                reply->writeInt32(0); rc = reply->writeUint64(kMicFrames * sizeof(int16_t)); break;
             case 9: { // openOutputStream
                 StreamParams spParams;
                 int32_t ioHandle = 0;
@@ -557,8 +568,40 @@ public:
             }
             case 10: { // openInputStream
                 StreamParams spParams;
-                reply->writeInt32(5 /* NOT_SUPPORTED */);
-                reply->writeStrongBinder(nullptr);
+                spParams.channelMask = "AUDIO_CHANNEL_IN_MONO";
+                spParams.channelCount = 1;
+                spParams.frameCount = kMicFrames;
+                int32_t ioHandle;
+                size_t devHandle = 0, cfgHandle = 0;
+                const DeviceAddress70* device = nullptr;
+                const AudioConfig70* config = nullptr;
+                if (data.readInt32(&ioHandle) != OK ||
+                    data.readBuffer(sizeof(*device), &devHandle,
+                                    reinterpret_cast<const void**>(&device)) != OK || !device ||
+                    ssal::hardware::readEmbeddedFromParcel(device->deviceType, data, devHandle, 0) != OK) {
+                    return ssal::BAD_VALUE;
+                }
+                if (device->addressDiscriminator == 0 &&
+                    ssal::hardware::readEmbeddedFromParcel(
+                        *reinterpret_cast<const hidl_string*>(device->addressData), data, devHandle, 24) != OK) {
+                    return ssal::BAD_VALUE;
+                }
+                if (data.readBuffer(sizeof(*config), &cfgHandle,
+                                    reinterpret_cast<const void**>(&config)) != OK || !config ||
+                    ssal::hardware::readEmbeddedFromParcel(config->base.format, data, cfgHandle, 0) != OK ||
+                    ssal::hardware::readEmbeddedFromParcel(config->base.channelMask, data, cfgHandle,
+                        offsetof(AudioConfigBase70, channelMask)) != OK) return ssal::BAD_VALUE;
+                const std::string type = device->deviceType.c_str();
+                const bool supported = type == "AUDIO_DEVICE_IN_BUILTIN_MIC" ||
+                    type == "AUDIO_DEVICE_IN_BACK_MIC" || type == "AUDIO_DEVICE_IN_DEFAULT";
+                const bool valid = supported && config->offloadDiscriminator == 0 &&
+                    (config->base.sampleRateHz == 0 || config->base.sampleRateHz == spParams.sampleRateHz) &&
+                    (config->base.format.size() == 0 || spParams.format == config->base.format.c_str()) &&
+                    (config->base.channelMask.size() == 0 || spParams.channelMask == config->base.channelMask.c_str());
+                fprintf(stderr, "guest_virtual_audio=openInputStream device=%s result=%d\n",
+                        type.c_str(), valid ? 0 : 2);
+                reply->writeInt32(valid ? 0 : 2);
+                reply->writeStrongBinder(valid ? std::make_shared<VirtualStreamIn>(spParams) : nullptr);
                 return writeAudioConfig(reply, spParams, cb);
             }
             case 11: rc = reply->writeBool(true); break; // supportsAudioPatches

@@ -1,4 +1,5 @@
 //! Disposable Guest service launcher; shared PID namespace is intentional.
+mod microphone;
 mod net;
 use crate::diagnostics::launcher::{
     fork_probe, system_server_preflight, system_server_runtime_sid,
@@ -1545,6 +1546,7 @@ pub(crate) fn verify(
             File::create(&target)?;
             ssal::guest_policy::runtime::set_label(&target, &plan.context("audioserver_exec", false)?)?;
             ssal::guest_policy::runtime::bind_file(mounts, root, &bin.join("ssal-virtual-audio"), &target)?;
+            microphone::install_policy(mounts, root)?;
         }
     }
     if suspend_enabled {
@@ -1939,6 +1941,7 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
             .then(|| system_suspend::start(root, &bin, guest_binder))
             .transpose()?;
         let mut boot_services = Vec::new();
+        let mut _microphone = None;
         if start_system_server || adbd_enabled || installd_probe || phase6a {
             prepare_initrc_directories(root)?;
         }
@@ -2126,6 +2129,10 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                 vaudio.wait_text(
                     "guest_hwbinder_registered=android.hardware.audio@7.0::IDevicesFactory/default",
                 )?;
+                match microphone::Relay::start(root, vaudio.pid()) {
+                    Ok(relay) => _microphone = Some(relay),
+                    Err(err) => eprintln!("Guest microphone relay unavailable: {err}"),
+                }
                 boot_services.push(vaudio);
                 boot_services.push(Service::start(
                     root,

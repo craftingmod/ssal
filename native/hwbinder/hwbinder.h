@@ -121,6 +121,7 @@ public:
     status_t writeStrongBinder(const sp<IBinder>&);
     status_t readNullableStrongBinder(sp<IBinder>*) const;
     status_t errorCheck() const { return error_; }
+    uint32_t senderUid() const { return senderUid_; }
     const std::vector<uint8_t>& bytes() const { return data_; }
     const std::vector<binder_size_t>& objects() const { return offsets_; }
     size_t buffersSize() const;
@@ -146,6 +147,7 @@ private:
     std::vector<std::vector<uint8_t>> buffers_;
     std::vector<sp<IBinder>> binders_;
     binder_uintptr_t received_ = 0;
+    uint32_t senderUid_ = UINT32_MAX;
     mutable size_t position_ = 0;
     mutable status_t error_ = OK;
     mutable std::map<size_t, WireObject> cache_;

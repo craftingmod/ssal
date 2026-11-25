@@ -366,6 +366,7 @@ status_t Parcel::receive(const binder_transaction_data& tx) {
     const void* offsets = reinterpret_cast<const void*>(tx.data.ptr.offsets);
     if (tx.data_size > kMaxParcel || !process->contains(data, tx.data_size)) return fail(BAD_VALUE);
     received_ = tx.data.ptr.buffer;
+    senderUid_ = tx.sender_euid;
     if (tx.offsets_size % sizeof(binder_size_t) || tx.offsets_size > kMaxParcel ||
         !process->contains(offsets, tx.offsets_size)) return fail(BAD_VALUE);
     const auto* bytes = static_cast<const uint8_t*>(data);

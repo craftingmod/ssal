@@ -97,4 +97,40 @@ int main() {
         assert(stream.onTransact(19, close, &closed, 0, {}) == OK);
     }
     puts("Audio HAL prepare/command/data/status/close self-check passed");
+    {
+        params.channelCount = 1;
+        params.channelMask = "AUDIO_CHANNEL_IN_MONO";
+        VirtualStreamIn input(params);
+        micMuted.store(true);
+        Parcel prepare, reply;
+        prepare.writeInterfaceToken("android.hardware.audio@7.0::IStreamIn");
+        prepare.writeUint32(2);
+        prepare.writeUint32(16);
+        assert(input.onTransact(23, prepare, &reply, 0, {}) == OK);
+        int32_t value, tid;
+        assert(reply.readInt32(&value) == OK && value == 0);
+        assert(reply.readInt32(&value) == OK && value == kMicOk);
+        ClientQueue command(reply, false), data(reply, true), response(reply, false);
+        assert(reply.readInt32(&tid) == OK && tid > 0);
+        MicReadCommand read{0, 0, 16};
+        memset(data.memory + 64, 0x7f, read.bytes);
+        memcpy(command.memory + 64, &read, sizeof(read));
+        command.writePtr().store(sizeof(read), std::memory_order_release);
+        auto* event = reinterpret_cast<std::atomic<uint32_t>*>(data.memory + data.event);
+        event->fetch_or(2, std::memory_order_release);
+        syscall(__NR_futex, event, FUTEX_WAKE, 1, nullptr, nullptr, 0);
+        for (unsigned ticks = 0; !(event->load(std::memory_order_acquire) & 1); ++ticks) {
+            assert(ticks < 1000);
+            usleep(1000);
+        }
+        MicReadStatus actual;
+        memcpy(&actual, response.memory + 64, sizeof(actual));
+        assert(actual.result == kMicOk && actual.op == 0 && actual.value == read.bytes);
+        assert(data.writePtr().load(std::memory_order_acquire) == read.bytes);
+        for (size_t i = 0; i < read.bytes; ++i) assert(data.memory[64 + i] == 0);
+        Parcel close, closed;
+        close.writeInterfaceToken("android.hardware.audio@7.0::IStream");
+        assert(input.onTransact(19, close, &closed, 0, {}) == OK);
+        puts("Microphone HAL FMQ and mute self-check passed");
+    }
 }
