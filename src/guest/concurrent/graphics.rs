@@ -249,6 +249,7 @@ pub(in crate::guest) fn install_vintf(
         (health, "ssal_thermal.xml", super::thermal::VINTF),
         (health, "ssal_sensors.xml", super::sensors::VINTF),
         (health, "ssal_vibrator.xml", super::vibrator::VINTF),
+        (health, "ssal_camera.xml", super::camera::VINTF),
     ] {
         if enabled {
             let fragment = staging.join(name);

@@ -13,7 +13,7 @@ pub mod native;
 pub mod runtime;
 mod symbols;
 
-const VERSION: u32 = 99;
+const VERSION: u32 = 100;
 
 const HOST_MLS_ATTRIBUTES: &[&str] = &[
     "mlstrustedsubject",
@@ -1417,6 +1417,7 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
         "storaged",
         "statsd",
         "audioserver",
+        "cameraserver",
         "gatekeeperd",
         "keystore",
         "aconfigd",
@@ -1471,6 +1472,7 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
         "servicemanager",
         "hwservicemanager",
         "audioserver",
+        "cameraserver",
     ] {
         if let Some(domain) = plan.types.get(domain_name) {
             for (target, class, permissions) in [
@@ -2066,6 +2068,7 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
     concurrent::add_keymint_rules(&mut plan, &mut native_rules)?;
     concurrent::add_thermal_rules(&mut plan, &mut native_rules)?;
     concurrent::add_sensors_rules(&mut plan, &mut native_rules)?;
+    concurrent::add_camera_rules(&mut plan, &mut native_rules)?;
     concurrent::add_vibrator_rules(&mut plan, &mut native_rules)?;
     concurrent::add_bluetooth_manager_rules(&mut plan, &mut native_rules)?;
     concurrent::add_wifi_agent_rules(&mut plan, &mut native_rules)?;

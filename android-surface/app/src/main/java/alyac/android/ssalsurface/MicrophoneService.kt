@@ -29,6 +29,7 @@ class MicrophoneService : Service() {
     private val notifications by lazy { getSystemService(NotificationManager::class.java) }
     private var guestSession: GuestSession? = null
     private var microphoneActive = false
+    private var cameraBridge: CameraHostBridge? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -63,18 +64,31 @@ class MicrophoneService : Service() {
         guestSession = current
         microphoneActive = false
         val microphoneType = if (canRecord()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        val cameraType = if (canUseCamera()) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
         val initial = GuestSessionNotifications.build(this, current.title)
-        val microphoneEnabled = try {
-            startForeground(GuestSessionNotifications.ID, initial, lifecycleType() or microphoneType)
-            microphoneType != 0
+        var microphoneEnabled = microphoneType != 0
+        var cameraEnabled = cameraType != 0
+        try {
+            startForeground(
+                GuestSessionNotifications.ID,
+                initial,
+                lifecycleType() or microphoneType or cameraType,
+            )
         } catch (e: SecurityException) {
-            Log.w(TAG, "Cannot start microphone foreground service", e)
-            if (microphoneType == 0) throw e
-            startForeground(GuestSessionNotifications.ID, initial, lifecycleType())
-            false
+            Log.w(TAG, "Cannot start full foreground service types", e)
+            cameraEnabled = false
+            microphoneEnabled = try {
+                if (microphoneType == 0) throw e
+                startForeground(GuestSessionNotifications.ID, initial, lifecycleType() or microphoneType)
+                true
+            } catch (_: SecurityException) {
+                startForeground(GuestSessionNotifications.ID, initial, lifecycleType())
+                false
+            }
         }
         connected = this
         if (microphoneEnabled) startSharing()
+        if (cameraEnabled) startCameraBridge()
     }
 
     private fun finishGuestSession() {
@@ -144,6 +158,16 @@ class MicrophoneService : Service() {
     private fun canRecord() =
         checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
+    private fun canUseCamera() =
+        checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun startCameraBridge() {
+        System.loadLibrary("ssal_presenter")
+        val bridge = CameraHostBridge(this)
+        bridge.start()
+        synchronized(lock) { cameraBridge = bridge }
+    }
+
     @SuppressLint("MissingPermission")
     private fun capture(socket: LocalSocket, peer: LocalSocket) {
         peer.soTimeout = 750
@@ -177,6 +201,8 @@ class MicrophoneService : Service() {
     }
 
     private fun stopSharing() = synchronized(lock) {
+        cameraBridge?.stop()
+        cameraBridge = null
         client?.let { runCatching { it.shutdownInput(); it.shutdownOutput() } }
         session?.let {
             runCatching { Os.shutdown(it.fileDescriptor, OsConstants.SHUT_RDWR) }

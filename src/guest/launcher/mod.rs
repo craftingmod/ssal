@@ -1,11 +1,13 @@
 //! Disposable Guest service launcher; shared PID namespace is intentional.
+mod camera;
 mod microphone;
 mod net;
 use crate::diagnostics::launcher::{
     fork_probe, system_server_preflight, system_server_runtime_sid,
 };
 use crate::guest::concurrent::{
-    gatekeeper, graphics, health, keymint, sensors, system_suspend, thermal, vibrator,
+    camera as concurrent_camera, gatekeeper, graphics, health, keymint, sensors, system_suspend,
+    thermal, vibrator,
 };
 use crate::guest::hwbinder;
 use crate::guest::environment::start_property_service;
@@ -57,6 +59,7 @@ pub(in crate::guest) fn uses_own_diagnostics(executable: &str) -> bool {
         gatekeeper::SERVICE.executable,
         keymint::SERVICE.executable,
         sensors::SERVICE.executable,
+        concurrent_camera::SERVICE.executable,
         thermal::SERVICE.executable,
         vibrator::SERVICE.executable,
         hwbinder::COMPOSER,
@@ -97,6 +100,7 @@ fn mapped_exec_domain(executable: &str, exec_context: Option<&[u8]>) -> &'static
             "/system/bin/storaged" => "storaged",
             "/apex/com.android.os.statsd/bin/statsd" => "statsd",
             "/system/bin/audioserver" => "audioserver",
+            "/system/bin/cameraserver" => "cameraserver",
             "/system/bin/mediaserver64" => "mediaserver",
             "/system/bin/mediaextractor" => "mediaextractor",
             "/system/bin/mediametrics" => "mediametrics",
@@ -106,6 +110,7 @@ fn mapped_exec_domain(executable: &str, exec_context: Option<&[u8]>) -> &'static
             "/run/ssal/ssal-gatekeeper" => gatekeeper::SERVICE.domain,
             "/run/ssal/ssal-keymint" => keymint::SERVICE.domain,
             "/run/ssal/ssal-sensors" => sensors::SERVICE.domain,
+            "/run/ssal/ssal-virtual-camera" => concurrent_camera::SERVICE.domain,
             "/run/ssal/ssal-thermal" => thermal::SERVICE.domain,
             "/run/ssal/ssal-vibrator" => vibrator::SERVICE.domain,
             "/apex/com.android.adbd/bin/adbd" => "adbd",
@@ -1475,6 +1480,11 @@ pub(crate) fn verify(
             .map_err(|error| io::Error::other(format!("install Guest Thermal HAL: {error}")))?;
         sensors::SERVICE.install(mounts, root, &bin)
             .map_err(|error| io::Error::other(format!("install Guest Sensors HAL: {error}")))?;
+        if bin.join("ssal-virtual-camera").is_file() {
+            concurrent_camera::SERVICE
+                .install(mounts, root, &bin)
+                .map_err(|error| io::Error::other(format!("install Guest Camera HAL: {error}")))?;
+        }
         vibrator::SERVICE.install(mounts, root, &bin)
             .map_err(|error| io::Error::other(format!("install Guest Vibrator HAL: {error}")))?;
         if bin.join("ssal-vold").is_file() {
@@ -1897,6 +1907,7 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
             .transpose()?;
         let mut boot_services = Vec::new();
         let mut _microphone = None;
+        let mut _camera = None;
         if start_system_server || adbd_enabled || installd_probe || phase6a {
             prepare_initrc_directories(root)?;
         }
@@ -2113,6 +2124,29 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                             &[],
                             name,
                             uid,
+                            Some(GUEST_PROBE_CONTEXT),
+                            &[],
+                        )?);
+                    }
+                }
+                if !crate::guest::disabled("CAMERA")
+                    && root.join("run/ssal/ssal-virtual-camera").is_file()
+                {
+                    let vcam = concurrent_camera::start(root, guest_binder)?;
+                    if let Some(surface) = &surface {
+                        match camera::Relay::start(root, vcam.pid(), surface.app.clone()) {
+                            Ok(relay) => _camera = Some(relay),
+                            Err(err) => eprintln!("Guest camera relay unavailable: {err}"),
+                        }
+                    }
+                    boot_services.push(vcam);
+                    if root.join("system/bin/cameraserver").is_file() {
+                        boot_services.push(Service::start(
+                            root,
+                            "/system/bin/cameraserver",
+                            &[],
+                            "cameraserver",
+                            1047,
                             Some(GUEST_PROBE_CONTEXT),
                             &[],
                         )?);

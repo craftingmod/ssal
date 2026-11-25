@@ -1,0 +1,15 @@
+[package]
+name = "ssal-virtual-camera"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ssal-binder-service = { path = "../binder-service" }
+rsbinder = { git = "https://github.com/craftingmod/rsbinder", branch = "feat/parcel-raw_fd", default-features = false, features = ["android_14_plus"] }
+rsbinder-fmq = { git = "https://github.com/craftingmod/rsbinder", branch = "feat/parcel-raw_fd" }
+libc = "=0.2.191"
+jpeg-encoder = "0.6"
+
+[build-dependencies]
+rsbinder-aidl = { git = "https://github.com/craftingmod/rsbinder", branch = "feat/parcel-raw_fd" }

@@ -24,6 +24,7 @@ if [[ "$build_target" == clean ]]; then
         out/bin/ssal-ashmem-probe out/bin/ssal-selinux-startup-probe out/bin/ssal-system-server-stall \
         out/bin/ssal-apexservice out/bin/ssal-system-suspend out/bin/ssal-health \
         out/bin/ssal-gatekeeper out/bin/ssal-keymint out/bin/ssal-virtual-composer \
+        out/bin/ssal-virtual-camera \
         out/bin/ssal-vold out/bin/ssal-fuse out/bin/ssal-netd out/bin/ssal-hwbinder-probe.sh \
         out/bin/ssal-hwbinder-probe out/bin/ssal-virtual-audio out/bin/ssal-audio-host \
         out/bin/ssal-thermal out/bin/ssal-sensors out/bin/ssal-sensor-host \
@@ -59,6 +60,7 @@ if [[ "$build_target" == all || "$build_target" == services ]]; then
     install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal-gatekeeper" out/bin/ssal-gatekeeper
     install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal-keymint" out/bin/ssal-keymint
     install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal-virtual-composer" out/bin/ssal-virtual-composer
+    install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal-virtual-camera" out/bin/ssal-virtual-camera
     install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal-vold" out/bin/ssal-vold
     install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal-fuse" out/bin/ssal-fuse
     install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal-netd" out/bin/ssal-netd

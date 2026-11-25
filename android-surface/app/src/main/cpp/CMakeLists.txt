@@ -4,6 +4,7 @@ project(ssal_presenter LANGUAGES CXX)
 add_library(ssal_presenter SHARED
     presenter_jni.cpp
     microphone_jni.cpp
+    camera_jni.cpp
 )
 
 target_compile_features(ssal_presenter PRIVATE cxx_std_17)

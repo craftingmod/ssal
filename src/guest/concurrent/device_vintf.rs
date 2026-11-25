@@ -32,11 +32,7 @@ const HIDDEN_INTERFACE_NAMES: &[&str] = &["IRemotelyProvisionedComponent"];
 const DEVICE_VINTF_PARTITIONS: &[&str] = &["vendor", "odm"];
 const UNAVAILABLE_FEATURES_XML: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <permissions>
-    <!-- Camera -->
-    <unavailable-feature name="android.hardware.camera" />
-    <unavailable-feature name="android.hardware.camera.any" />
-    <unavailable-feature name="android.hardware.camera.front" />
-    <unavailable-feature name="android.hardware.camera.autofocus" />
+    <!-- Camera (exposed via ssal-virtual-camera) -->
     <unavailable-feature name="android.hardware.camera.flash" />
     <unavailable-feature name="android.hardware.camera.capability.manual_sensor" />
     <unavailable-feature name="android.hardware.camera.capability.manual_post_processing" />

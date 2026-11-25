@@ -16,7 +16,7 @@ printf '%s\n' "$*" >> "$CARGO_LOG"
 if [[ "$1" == build ]]; then
     release="$CARGO_TARGET_DIR/aarch64-linux-android/release"
     mkdir -p "$release"
-    for name in ssal ssald ssal-sepolicy ssal-selinux-identity ssal-guest-domain-poc ssal-binder-access ssal-enforcing-binder ssal-property-service ssal-lmkd ssal-art-exec-proc ssal-ashmem-probe ssal-selinux-startup-probe ssal-system-server-stall ssal-apexservice ssal-system-suspend ssal-health ssal-gatekeeper ssal-keymint ssal-virtual-composer ssal-vold ssal-netd; do
+    for name in ssal ssald ssal-sepolicy ssal-selinux-identity ssal-guest-domain-poc ssal-binder-access ssal-enforcing-binder ssal-property-service ssal-lmkd ssal-art-exec-proc ssal-ashmem-probe ssal-selinux-startup-probe ssal-system-server-stall ssal-apexservice ssal-system-suspend ssal-health ssal-gatekeeper ssal-keymint ssal-virtual-composer ssal-virtual-camera ssal-vold ssal-netd; do
         printf 'built\n' > "$release/$name"
     done
 fi

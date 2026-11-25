@@ -442,3 +442,93 @@ pub(super) fn add_wifi_agent_rules(
     }
     Ok(())
 }
+
+pub(super) fn add_camera_rules(
+    plan: &mut Plan,
+    native_rules: &mut BTreeMap<String, Vec<native::PolicyCommand>>,
+) -> std::io::Result<()> {
+    add_private_hal_rules(
+        plan,
+        native_rules,
+        "ssal_camera",
+        "ssal_camera_exec",
+        &["hal_camera_service"],
+        &["cameraserver"],
+    )?;
+    if let Some(domain) = plan.types.get("ssal_camera").cloned() {
+        let mut extra: Vec<(String, &'static str, &'static [&'static str])> = vec![
+            ("ksu".into(), "unix_stream_socket", &["read", "write", "shutdown"]),
+            ("ksu".into(), "fd", &["use"]),
+            ("tmpfs".into(), "file", &["read", "write", "map", "getattr"]),
+        ];
+        for (target, class, perms) in [
+            ("system_file", "sock_file", &["write", "getattr"][..]),
+            ("cameraserver", "fd", &["use"][..]),
+            ("appdomain", "fd", &["use"][..]),
+            ("appdomain_tmpfs", "file", &["read", "map", "getattr"][..]),
+            ("ashmem_device", "chr_file", &["read", "write", "map", "getattr", "ioctl"]),
+            ("ashmem_libcutils_device", "chr_file", &["read", "write", "map", "getattr", "ioctl"]),
+            ("dmabuf_system_heap_device", "chr_file", &["read", "write", "map", "getattr", "ioctl"]),
+            ("ion_device", "chr_file", &["read", "write", "map", "getattr", "ioctl"]),
+            ("vendor_file", "dir", &["search", "getattr", "read", "open"]),
+            ("vendor_file", "file", &["read", "open", "getattr", "map", "execute"]),
+            ("same_process_hal_file", "dir", &["search", "getattr", "read", "open"]),
+            ("same_process_hal_file", "file", &["read", "open", "getattr", "map", "execute"]),
+        ] {
+            if let Some(resolved) = plan.types.get(target).cloned() {
+                extra.push((resolved, class, perms));
+            }
+        }
+        for (target, class, permissions) in extra {
+            let rule = format!(
+                "allow {domain} {target} {class} {{ {} }}",
+                permissions.join(" ")
+            );
+            for permission in permissions {
+                native::record(
+                    native_rules,
+                    rule.clone(),
+                    1,
+                    1,
+                    &[&domain, &target, class, permission],
+                );
+            }
+            plan.rules.insert(rule);
+        }
+        for original in ["ashmem_device", "ashmem_libcutils_device"] {
+            if let Some(target) = plan.types.get(original) {
+                let rule = format!("allowxperm {domain} {target} chr_file ioctl 0x7704");
+                native::record(
+                    native_rules,
+                    rule.clone(),
+                    2,
+                    1,
+                    &[&domain, target, "chr_file", "ioctl", "0x7704"],
+                );
+                plan.rules.insert(format!("allowxperm {domain} {target} chr_file ioctl {{ 0x7704 }}"));
+            }
+        }
+        if let Some(cameraserver) = plan.types.get("cameraserver").cloned() {
+            for (class, perms) in [
+                ("binder", &["call", "transfer"][..]),
+                ("fd", &["use"][..]),
+            ] {
+                let rule = format!(
+                    "allow {cameraserver} {domain} {class} {{ {} }}",
+                    perms.join(" ")
+                );
+                for permission in perms {
+                    native::record(
+                        native_rules,
+                        rule.clone(),
+                        1,
+                        1,
+                        &[&cameraserver, &domain, class, permission],
+                    );
+                }
+                plan.rules.insert(rule);
+            }
+        }
+    }
+    Ok(())
+}

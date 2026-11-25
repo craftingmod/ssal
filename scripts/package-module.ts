@@ -51,6 +51,7 @@ const entries: { name: string; path: string; mode: number }[] = [
     "ssal-gatekeeper",
     "ssal-keymint",
     "ssal-virtual-composer",
+    "ssal-virtual-camera",
     "ssal-context-map.so",
     "ssal-netd-client.so",
     "ssal-binder-ipc",

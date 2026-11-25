@@ -1,0 +1,435 @@
+//! Unix socket + memfd ring buffer client for Host FGS Camera Bridge.
+
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::ptr;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const SOCK_PATH: &str = "/run/ssal/camera.sock";
+const MAX_PACKET_LEN: usize = 64 * 1024;
+
+pub const MSG_HELLO: u8 = 0x01;
+pub const MSG_OPEN: u8 = 0x02;
+pub const MSG_CLOSE: u8 = 0x03;
+pub const MSG_CONFIGURE: u8 = 0x04;
+pub const MSG_SET_CONTROL: u8 = 0x05;
+
+pub const MSG_STATUS: u8 = 0x81;
+pub const MSG_FRAME_READY: u8 = 0x82;
+pub const MSG_DEVICE_STATE: u8 = 0x83;
+
+pub const STATUS_OK: u8 = 0;
+pub const STATUS_IN_USE: u8 = 1;
+pub const STATUS_DISABLED: u8 = 2;
+pub const STATUS_DISCONNECTED: u8 = 3;
+pub const STATUS_ERROR: u8 = 4;
+
+#[derive(Clone, Copy, Debug)]
+pub struct HelloInfo {
+    pub slot_count: u32,
+    pub slot_bytes: u32,
+    pub back_orientation: u32,
+    pub front_orientation: u32,
+    pub has_back: bool,
+    pub has_front: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FrameMeta {
+    pub camera_id: u32,
+    pub slot_idx: u32,
+    pub width: u32,
+    pub height: u32,
+    pub timestamp_ns: i64,
+    pub seq: u64,
+}
+
+struct SharedState {
+    connected: bool,
+    hello: Option<HelloInfo>,
+    ring_ptr: usize,
+    ring_len: usize,
+    _ring_fd: Option<OwnedFd>,
+    statuses: VecDeque<(u8, u8)>,
+    latest_frame: [Option<FrameMeta>; 2],
+    device_status: [u8; 2],
+}
+
+impl Drop for SharedState {
+    fn drop(&mut self) {
+        if self.ring_ptr != 0 && self.ring_len > 0 {
+            unsafe {
+                libc::munmap(self.ring_ptr as *mut libc::c_void, self.ring_len);
+            }
+            self.ring_ptr = 0;
+            self.ring_len = 0;
+        }
+    }
+}
+
+pub struct HostClient {
+    inner: Arc<(Mutex<SharedState>, Condvar)>,
+    writer: Mutex<Option<UnixStream>>,
+}
+
+impl HostClient {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::new((
+                Mutex::new(SharedState {
+                    connected: false,
+                    hello: None,
+                    ring_ptr: 0,
+                    ring_len: 0,
+                    _ring_fd: None,
+                    statuses: VecDeque::new(),
+                    latest_frame: [None, None],
+                    device_status: [STATUS_OK, STATUS_OK],
+                }),
+                Condvar::new(),
+            )),
+            writer: Mutex::new(None),
+        })
+    }
+
+    pub fn ensure_connected(self: &Arc<Self>) -> io::Result<HelloInfo> {
+        {
+            let guard = self.inner.0.lock().unwrap();
+            if guard.connected {
+                if let Some(hello) = guard.hello {
+                    return Ok(hello);
+                }
+            }
+        }
+
+        let stream = UnixStream::connect(SOCK_PATH)?;
+        let (msg_type, payload, fd) = recv_packet_with_fd(stream.as_raw_fd())?;
+        if msg_type != MSG_HELLO || payload.len() < 18 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected MSG_HELLO from camera relay",
+            ));
+        }
+        let hello = HelloInfo {
+            slot_count: u32::from_le_bytes(payload[0..4].try_into().unwrap()),
+            slot_bytes: u32::from_le_bytes(payload[4..8].try_into().unwrap()),
+            back_orientation: u32::from_le_bytes(payload[8..12].try_into().unwrap()),
+            front_orientation: u32::from_le_bytes(payload[12..16].try_into().unwrap()),
+            has_back: payload[16] != 0,
+            has_front: payload[17] != 0,
+        };
+        let ring_fd = fd.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "MSG_HELLO missing memfd")
+        })?;
+        let ring_len = (hello.slot_count as usize).saturating_mul(hello.slot_bytes as usize);
+        if ring_len == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid ring buffer size",
+            ));
+        }
+        let ptr = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                ring_len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                ring_fd.as_raw_fd(),
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+
+        let reader = stream.try_clone()?;
+        *self.writer.lock().unwrap() = Some(stream);
+        {
+            let mut guard = self.inner.0.lock().unwrap();
+            if guard.ring_ptr != 0 && guard.ring_len > 0 {
+                unsafe {
+                    libc::munmap(guard.ring_ptr as *mut libc::c_void, guard.ring_len);
+                }
+            }
+            guard.connected = true;
+            guard.hello = Some(hello);
+            guard.ring_ptr = ptr as usize;
+            guard.ring_len = ring_len;
+            guard._ring_fd = Some(ring_fd);
+            guard.statuses.clear();
+            guard.latest_frame = [None, None];
+            guard.device_status = [STATUS_OK, STATUS_OK];
+        }
+
+        let this = Arc::clone(self);
+        thread::Builder::new()
+            .name("vcam-host-reader".into())
+            .spawn(move || this.reader_loop(reader))?;
+
+        Ok(hello)
+    }
+
+    fn reader_loop(self: Arc<Self>, mut reader: UnixStream) {
+        while let Ok((msg_type, payload)) = read_packet(&mut reader) {
+            let mut guard = self.inner.0.lock().unwrap();
+            match msg_type {
+                MSG_STATUS if payload.len() >= 2 => {
+                    guard.statuses.push_back((payload[0], payload[1]));
+                }
+                MSG_FRAME_READY if payload.len() >= 32 => {
+                    let camera_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                    let slot_idx = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+                    let width = u32::from_le_bytes(payload[8..12].try_into().unwrap());
+                    let height = u32::from_le_bytes(payload[12..16].try_into().unwrap());
+                    let timestamp_ns = i64::from_le_bytes(payload[16..24].try_into().unwrap());
+                    let seq = u64::from_le_bytes(payload[24..32].try_into().unwrap());
+                    if (camera_id as usize) < 2 {
+                        guard.latest_frame[camera_id as usize] = Some(FrameMeta {
+                            camera_id,
+                            slot_idx,
+                            width,
+                            height,
+                            timestamp_ns,
+                            seq,
+                        });
+                    }
+                }
+                MSG_DEVICE_STATE if payload.len() >= 5 => {
+                    let camera_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                    if (camera_id as usize) < 2 {
+                        guard.device_status[camera_id as usize] = payload[4];
+                    }
+                }
+                _ => {}
+            }
+            self.inner.1.notify_all();
+        }
+        let mut guard = self.inner.0.lock().unwrap();
+        guard.connected = false;
+        self.inner.1.notify_all();
+        *self.writer.lock().unwrap() = None;
+    }
+
+    fn send_request(self: &Arc<Self>, msg_type: u8, payload: &[u8]) -> io::Result<u8> {
+        self.ensure_connected()?;
+        {
+            let mut writer_guard = self.writer.lock().unwrap();
+            let Some(writer) = writer_guard.as_mut() else {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "camera relay disconnected",
+                ));
+            };
+            write_packet(writer, msg_type, payload)?;
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut guard = self.inner.0.lock().unwrap();
+        loop {
+            if let Some(pos) = guard.statuses.iter().position(|(req, _)| *req == msg_type) {
+                let (_, status) = guard.statuses.remove(pos).unwrap();
+                return Ok(status);
+            }
+            if !guard.connected {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "camera relay closed",
+                ));
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "camera relay status timeout",
+                ));
+            }
+            let (g, _) = self.inner.1.wait_timeout(guard, deadline - now).unwrap();
+            guard = g;
+        }
+    }
+
+    pub fn open(self: &Arc<Self>, camera_id: u32) -> io::Result<u8> {
+        self.send_request(MSG_OPEN, &camera_id.to_le_bytes())
+    }
+
+    pub fn close(self: &Arc<Self>, camera_id: u32) -> io::Result<u8> {
+        self.send_request(MSG_CLOSE, &camera_id.to_le_bytes())
+    }
+
+    pub fn configure(self: &Arc<Self>, camera_id: u32, width: u32, height: u32, fps: u32) -> io::Result<u8> {
+        let mut payload = Vec::with_capacity(16);
+        payload.extend_from_slice(&camera_id.to_le_bytes());
+        payload.extend_from_slice(&width.to_le_bytes());
+        payload.extend_from_slice(&height.to_le_bytes());
+        payload.extend_from_slice(&fps.to_le_bytes());
+        self.send_request(MSG_CONFIGURE, &payload)
+    }
+
+    pub fn set_control(self: &Arc<Self>, camera_id: u32, torch_on: bool, zoom_x100: u32) -> io::Result<()> {
+        if !self.inner.0.lock().unwrap().connected {
+            return Ok(());
+        }
+        let mut payload = Vec::with_capacity(9);
+        payload.extend_from_slice(&camera_id.to_le_bytes());
+        payload.push(u8::from(torch_on));
+        payload.extend_from_slice(&zoom_x100.to_le_bytes());
+        let mut writer_guard = self.writer.lock().unwrap();
+        if let Some(writer) = writer_guard.as_mut() {
+            let _ = write_packet(writer, MSG_SET_CONTROL, &payload);
+        }
+        Ok(())
+    }
+
+    pub fn wait_frame_copy(
+        self: &Arc<Self>,
+        camera_id: u32,
+        last_seq: u64,
+        timeout: Duration,
+    ) -> Option<(FrameMeta, Vec<u8>)> {
+        let idx = camera_id as usize;
+        if idx >= 2 {
+            return None;
+        }
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.inner.0.lock().unwrap();
+        loop {
+            if let Some(meta) = guard.latest_frame[idx] {
+                if meta.seq > last_seq {
+                    if let Some(hello) = guard.hello {
+                        let slot_off = (meta.slot_idx as usize) * (hello.slot_bytes as usize);
+                        let need = (meta.width as usize) * (meta.height as usize) * 3 / 2;
+                        if guard.ring_ptr != 0 && slot_off + need <= guard.ring_len {
+                            let slice = unsafe {
+                                std::slice::from_raw_parts(
+                                    (guard.ring_ptr as *const u8).add(slot_off),
+                                    need,
+                                )
+                            };
+                            return Some((meta, slice.to_vec()));
+                        }
+                    }
+                }
+            }
+            if !guard.connected || guard.device_status[idx] != STATUS_OK {
+                return None;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (g, _) = self.inner.1.wait_timeout(guard, deadline - now).unwrap();
+            guard = g;
+        }
+    }
+}
+
+pub fn write_packet(w: &mut impl Write, msg_type: u8, payload: &[u8]) -> io::Result<()> {
+    let mut hdr = [0u8; 5];
+    hdr[0..4].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+    hdr[4] = msg_type;
+    w.write_all(&hdr)?;
+    if !payload.is_empty() {
+        w.write_all(payload)?;
+    }
+    w.flush()
+}
+
+pub fn read_packet(r: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
+    let mut hdr = [0u8; 5];
+    r.read_exact(&mut hdr)?;
+    let len = u32::from_le_bytes(hdr[0..4].try_into().unwrap()) as usize;
+    if len > MAX_PACKET_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "camera packet too large",
+        ));
+    }
+    let mut payload = vec![0u8; len];
+    if len > 0 {
+        r.read_exact(&mut payload)?;
+    }
+    Ok((hdr[4], payload))
+}
+
+fn recv_packet_with_fd(sock_fd: RawFd) -> io::Result<(u8, Vec<u8>, Option<OwnedFd>)> {
+    let mut hdr = [0u8; 5];
+    let mut iov = libc::iovec {
+        iov_base: hdr.as_mut_ptr().cast(),
+        iov_len: hdr.len(),
+    };
+    let mut cmsg_buf = [0u8; 64];
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cmsg_buf.as_mut_ptr().cast();
+    msg.msg_controllen = cmsg_buf.len() as _;
+
+    let n = unsafe { libc::recvmsg(sock_fd, &mut msg, libc::MSG_WAITALL) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (n as usize) < hdr.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "short MSG_HELLO header",
+        ));
+    }
+    let mut received_fd: Option<OwnedFd> = None;
+    unsafe {
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
+                let mut fd_val: RawFd = -1;
+                ptr::copy_nonoverlapping(
+                    libc::CMSG_DATA(cmsg),
+                    (&mut fd_val as *mut RawFd).cast::<u8>(),
+                    std::mem::size_of::<RawFd>(),
+                );
+                if fd_val >= 0 {
+                    received_fd = Some(OwnedFd::from_raw_fd(fd_val));
+                }
+            }
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+    }
+
+    let len = u32::from_le_bytes(hdr[0..4].try_into().unwrap()) as usize;
+    if len > MAX_PACKET_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "MSG_HELLO payload too large",
+        ));
+    }
+    let mut payload = vec![0u8; len];
+    if len > 0 {
+        let mut done = 0;
+        while done < len {
+            let r = unsafe {
+                libc::read(
+                    sock_fd,
+                    payload[done..].as_mut_ptr().cast(),
+                    len - done,
+                )
+            };
+            if r < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err);
+            }
+            if r == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "EOF reading MSG_HELLO payload",
+                ));
+            }
+            done += r as usize;
+        }
+    }
+    Ok((hdr[4], payload, received_fd))
+}

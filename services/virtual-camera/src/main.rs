@@ -1,0 +1,758 @@
+#![allow(non_snake_case, dead_code, unused_imports)]
+rsbinder::include_aidl!("camera");
+
+mod buffer;
+mod host_client;
+mod metadata;
+
+use android::hardware::camera::common::{
+    CameraDeviceStatus::CameraDeviceStatus,
+    CameraResourceCost::CameraResourceCost,
+    Status::Status as CamStatus,
+    VendorTagSection::VendorTagSection,
+};
+use android::hardware::camera::device::{
+    BufferCache::BufferCache,
+    BufferStatus::BufferStatus,
+    CameraMetadata::CameraMetadata,
+    CameraOfflineSessionInfo::CameraOfflineSessionInfo,
+    CaptureRequest::CaptureRequest,
+    CaptureResult::CaptureResult,
+    HalStream::HalStream,
+    ICameraDevice::{BnCameraDevice, ICameraDevice},
+    ICameraDeviceCallback::ICameraDeviceCallback,
+    ICameraDeviceSession::{BnCameraDeviceSession, ICameraDeviceSession},
+    ICameraInjectionSession::ICameraInjectionSession,
+    ICameraOfflineSession::ICameraOfflineSession,
+    NotifyMsg::NotifyMsg,
+    RequestTemplate::RequestTemplate,
+    ShutterMsg::ShutterMsg,
+    Stream::Stream,
+    StreamBuffer::StreamBuffer,
+    StreamConfiguration::StreamConfiguration,
+    StreamType::StreamType,
+};
+use android::hardware::camera::provider::{
+    CameraIdAndStreamCombination::CameraIdAndStreamCombination,
+    ConcurrentCameraIdCombination::ConcurrentCameraIdCombination,
+    ICameraProvider::{BnCameraProvider, ICameraProvider},
+    ICameraProviderCallback::ICameraProviderCallback,
+};
+use android::hardware::common::{
+    fmq::{
+        GrantorDescriptor::GrantorDescriptor,
+        MQDescriptor::MQDescriptor,
+        SynchronizedReadWrite::SynchronizedReadWrite,
+    },
+    NativeHandle::NativeHandle,
+};
+use android::hardware::graphics::common::{
+    BufferUsage::BufferUsage,
+    Dataspace::Dataspace,
+    PixelFormat::PixelFormat,
+};
+use host_client::{HostClient, STATUS_DISABLED, STATUS_DISCONNECTED, STATUS_IN_USE, STATUS_OK};
+use rsbinder::{BinderResult, ExceptionCode, Interface, ParcelFileDescriptor, Status, Strong};
+use rsbinder_fmq::{Descriptor as FmqDescriptor, MessageQueue};
+use ssal_binder_service::Result;
+use std::collections::{HashMap, VecDeque};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Condvar, Mutex,
+};
+use std::thread;
+use std::time::Duration;
+
+const HAL: &str = "android.hardware.camera.provider.ICameraProvider/internal/0";
+const FMQ_CAPACITY: usize = 1024 * 1024;
+
+fn dup_fd(raw: i32) -> std::io::Result<OwnedFd> {
+    let dup = unsafe { libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, 0) };
+    if dup < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(unsafe { OwnedFd::from_raw_fd(dup) })
+    }
+}
+
+fn to_aidl_mq_descriptor<T>(desc: &FmqDescriptor) -> std::io::Result<MQDescriptor<T, SynchronizedReadWrite>> {
+    let mut fds = Vec::with_capacity(desc.fds.len());
+    for fd in &desc.fds {
+        fds.push(ParcelFileDescriptor::new(dup_fd(fd.as_raw_fd())?));
+    }
+    let grantors = desc
+        .grantors
+        .iter()
+        .map(|g| GrantorDescriptor {
+            fdIndex: g.fd_index as i32,
+            offset: g.offset as i32,
+            extent: g.extent as i64,
+        })
+        .collect();
+    Ok(MQDescriptor {
+        grantors,
+        handle: NativeHandle {
+            fds,
+            ints: desc.ints.clone(),
+        },
+        quantum: desc.quantum as i32,
+        flags: 0,
+        _phantom_T: std::marker::PhantomData,
+        _phantom_Flavor: std::marker::PhantomData,
+    })
+}
+
+fn map_host_status(status: u8) -> CamStatus {
+    match status {
+        STATUS_IN_USE => CamStatus::CAMERA_IN_USE,
+        STATUS_DISABLED => CamStatus::CAMERA_DISABLED,
+        STATUS_DISCONNECTED => CamStatus::CAMERA_DISCONNECTED,
+        _ => CamStatus::INTERNAL_ERROR,
+    }
+}
+
+fn cam_err(status: CamStatus) -> Status {
+    Status::new_service_specific_error(status.0, None)
+}
+
+fn parse_camera_id(name: &str) -> Option<u32> {
+    let tail = name.rsplit('/').next().unwrap_or(name);
+    match tail {
+        "0" => Some(0),
+        "1" => Some(1),
+        _ => None,
+    }
+}
+
+fn monotonic_ns() -> i64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+    }
+    ts.tv_sec
+        .saturating_mul(1_000_000_000)
+        .saturating_add(ts.tv_nsec)
+}
+
+struct CachedBuffer {
+    fds: Vec<OwnedFd>,
+    ints: Vec<i32>,
+}
+
+#[derive(Clone)]
+struct StreamInfo {
+    id: i32,
+    width: u32,
+    height: u32,
+    format: PixelFormat,
+}
+
+struct PendingRequest {
+    frame_number: i32,
+    outputs: Vec<StreamBuffer>,
+}
+
+struct SessionState {
+    streams: HashMap<i32, StreamInfo>,
+    buffers: HashMap<(i32, i64), CachedBuffer>,
+    pending: VecDeque<PendingRequest>,
+    closed: bool,
+}
+
+struct CameraDeviceSession {
+    camera_id: u32,
+    host: Arc<HostClient>,
+    callback: Strong<dyn ICameraDeviceCallback>,
+    req_fmq: Mutex<MessageQueue<i8>>,
+    res_fmq: Mutex<MessageQueue<i8>>,
+    req_desc: FmqDescriptor,
+    res_desc: FmqDescriptor,
+    state: Arc<(Mutex<SessionState>, Condvar)>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Interface for CameraDeviceSession {}
+
+impl CameraDeviceSession {
+    fn new(
+        camera_id: u32,
+        host: Arc<HostClient>,
+        callback: Strong<dyn ICameraDeviceCallback>,
+    ) -> std::io::Result<Strong<dyn ICameraDeviceSession>> {
+        let req_fmq = MessageQueue::<i8>::create(FMQ_CAPACITY, false)
+            .map_err(|e| std::io::Error::other(format!("req fmq: {e:?}")))?;
+        let res_fmq = MessageQueue::<i8>::create(FMQ_CAPACITY, false)
+            .map_err(|e| std::io::Error::other(format!("res fmq: {e:?}")))?;
+        let req_desc = req_fmq
+            .descriptor()
+            .map_err(|e| std::io::Error::other(format!("req desc: {e:?}")))?;
+        let res_desc = res_fmq
+            .descriptor()
+            .map_err(|e| std::io::Error::other(format!("res desc: {e:?}")))?;
+
+        let state = Arc::new((
+            Mutex::new(SessionState {
+                streams: HashMap::new(),
+                buffers: HashMap::new(),
+                pending: VecDeque::new(),
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let stop = Arc::new(AtomicBool::new(false));
+        let session = Arc::new(Self {
+            camera_id,
+            host: Arc::clone(&host),
+            callback: callback.clone(),
+            req_fmq: Mutex::new(req_fmq),
+            res_fmq: Mutex::new(res_fmq),
+            req_desc,
+            res_desc,
+            state: Arc::clone(&state),
+            stop: Arc::clone(&stop),
+        });
+
+        let worker_session = Arc::clone(&session);
+        thread::Builder::new()
+            .name(format!("vcam-session-{camera_id}"))
+            .spawn(move || worker_session.worker_loop())?;
+
+        Ok(BnCameraDeviceSession::new_binder(SessionWrapper(session)))
+    }
+
+    fn worker_loop(self: Arc<Self>) {
+        let mut last_seq = 0u64;
+        loop {
+            let req = {
+                let (lock, cv) = &*self.state;
+                let mut guard = lock.lock().unwrap();
+                while guard.pending.is_empty() && !guard.closed && !self.stop.load(Ordering::Relaxed) {
+                    guard = cv.wait(guard).unwrap();
+                }
+                if guard.closed || self.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                guard.pending.pop_front()
+            };
+
+            let Some(req) = req else {
+                continue;
+            };
+
+            let frame_opt = self.host.wait_frame_copy(
+                self.camera_id,
+                last_seq,
+                Duration::from_millis(250),
+            );
+            let (ts_ns, src_w, src_h, frame_bytes) = if let Some((meta, bytes)) = frame_opt {
+                last_seq = meta.seq;
+                (meta.timestamp_ns, meta.width, meta.height, Some(bytes))
+            } else {
+                (monotonic_ns(), 0, 0, None)
+            };
+
+            let shutter = NotifyMsg::Shutter(ShutterMsg {
+                frameNumber: req.frame_number,
+                timestamp: ts_ns,
+                readoutTimestamp: ts_ns,
+            });
+            let _ = self.callback.r#notify(&[shutter]);
+
+            let mut out_buffers = Vec::with_capacity(req.outputs.len());
+            {
+                let (lock, _) = &*self.state;
+                let guard = lock.lock().unwrap();
+                for buf in req.outputs {
+                    let mut ok = false;
+                    if let (Some(bytes), Some(stream)) =
+                        (frame_bytes.as_deref(), guard.streams.get(&buf.streamId))
+                    {
+                        if let Some(cached) = guard.buffers.get(&(buf.streamId, buf.bufferId)) {
+                            let raw_fds: Vec<i32> =
+                                cached.fds.iter().map(|fd| fd.as_raw_fd()).collect();
+                            let write_res = if stream.format == PixelFormat::BLOB {
+                                buffer::write_jpeg_to_stream_buffer(
+                                    &raw_fds,
+                                    bytes,
+                                    src_w,
+                                    src_h,
+                                )
+                            } else {
+                                buffer::write_yuv_to_stream_buffer(
+                                    &raw_fds,
+                                    &cached.ints,
+                                    stream.width,
+                                    stream.height,
+                                    bytes,
+                                    src_w,
+                                    src_h,
+                                )
+                            };
+                            ok = write_res.is_ok();
+                        }
+                    }
+                    out_buffers.push(StreamBuffer {
+                        streamId: buf.streamId,
+                        bufferId: buf.bufferId,
+                        buffer: NativeHandle {
+                            fds: Vec::new(),
+                            ints: Vec::new(),
+                        },
+                        status: if ok {
+                            BufferStatus::OK
+                        } else {
+                            BufferStatus::ERROR
+                        },
+                        acquireFence: NativeHandle {
+                            fds: Vec::new(),
+                            ints: Vec::new(),
+                        },
+                        releaseFence: NativeHandle {
+                            fds: Vec::new(),
+                            ints: Vec::new(),
+                        },
+                    });
+                }
+            }
+
+            let res_meta = metadata::build_capture_result(ts_ns);
+            let result = CaptureResult {
+                frameNumber: req.frame_number,
+                fmqResultSize: 0,
+                result: CameraMetadata { metadata: res_meta },
+                outputBuffers: out_buffers,
+                inputBuffer: StreamBuffer {
+                    streamId: -1,
+                    bufferId: 0,
+                    buffer: NativeHandle {
+                        fds: Vec::new(),
+                        ints: Vec::new(),
+                    },
+                    status: BufferStatus::OK,
+                    acquireFence: NativeHandle {
+                        fds: Vec::new(),
+                        ints: Vec::new(),
+                    },
+                    releaseFence: NativeHandle {
+                        fds: Vec::new(),
+                        ints: Vec::new(),
+                    },
+                },
+                partialResult: 1,
+                physicalCameraMetadata: Vec::new(),
+            };
+            let _ = self.callback.r#processCaptureResult(&[result]);
+        }
+    }
+}
+
+struct SessionWrapper(Arc<CameraDeviceSession>);
+
+impl Interface for SessionWrapper {}
+
+impl ICameraDeviceSession for SessionWrapper {
+    fn r#close(&self) -> BinderResult<()> {
+        self.0.stop.store(true, Ordering::Relaxed);
+        let (lock, cv) = &*self.0.state;
+        {
+            let mut guard = lock.lock().unwrap();
+            guard.closed = true;
+            guard.pending.clear();
+            guard.buffers.clear();
+            cv.notify_all();
+        }
+        let _ = self.0.host.close(self.0.camera_id);
+        Ok(())
+    }
+
+    fn r#configureStreams(
+        &self,
+        requested_configuration: &StreamConfiguration,
+    ) -> BinderResult<Vec<HalStream>> {
+        let mut hal_streams = Vec::with_capacity(requested_configuration.streams.len());
+        let mut target_w = 1280u32;
+        let mut target_h = 720u32;
+        let mut picked_preview = false;
+
+        {
+            let (lock, _) = &*self.0.state;
+            let mut guard = lock.lock().unwrap();
+            guard.streams.clear();
+            guard.buffers.clear();
+
+            for s in &requested_configuration.streams {
+                if s.streamType != StreamType::OUTPUT {
+                    return Err(cam_err(CamStatus::ILLEGAL_ARGUMENT));
+                }
+                let override_fmt = if s.format == PixelFormat::IMPLEMENTATION_DEFINED {
+                    PixelFormat::YCBCR_420_888
+                } else {
+                    s.format
+                };
+                if !picked_preview && override_fmt != PixelFormat::BLOB {
+                    target_w = s.width.max(16) as u32;
+                    target_h = s.height.max(16) as u32;
+                    picked_preview = true;
+                }
+                guard.streams.insert(
+                    s.id,
+                    StreamInfo {
+                        id: s.id,
+                        width: s.width.max(1) as u32,
+                        height: s.height.max(1) as u32,
+                        format: override_fmt,
+                    },
+                );
+                hal_streams.push(HalStream {
+                    id: s.id,
+                    overrideFormat: override_fmt,
+                    producerUsage: BufferUsage(BufferUsage::CPU_WRITE_OFTEN.0),
+                    consumerUsage: BufferUsage(0),
+                    maxBuffers: 4,
+                    overrideDataSpace: s.dataSpace,
+                    physicalCameraId: s.physicalCameraId.clone(),
+                    supportOffline: false,
+                });
+            }
+        }
+
+        if let Ok(status) = self.0.host.configure(self.0.camera_id, target_w, target_h, 30) {
+            if status != STATUS_OK {
+                return Err(cam_err(map_host_status(status)));
+            }
+        }
+        Ok(hal_streams)
+    }
+
+    fn r#constructDefaultRequestSettings(
+        &self,
+        r#type: RequestTemplate,
+    ) -> BinderResult<CameraMetadata> {
+        Ok(CameraMetadata {
+            metadata: metadata::build_default_request_settings(r#type.0),
+        })
+    }
+
+    fn r#flush(&self) -> BinderResult<()> {
+        let drained: Vec<PendingRequest> = {
+            let (lock, _) = &*self.0.state;
+            let mut guard = lock.lock().unwrap();
+            guard.pending.drain(..).collect()
+        };
+        for req in drained {
+            let out_buffers = req
+                .outputs
+                .into_iter()
+                .map(|b| StreamBuffer {
+                    streamId: b.streamId,
+                    bufferId: b.bufferId,
+                    buffer: NativeHandle {
+                        fds: Vec::new(),
+                        ints: Vec::new(),
+                    },
+                    status: BufferStatus::ERROR,
+                    acquireFence: NativeHandle {
+                        fds: Vec::new(),
+                        ints: Vec::new(),
+                    },
+                    releaseFence: NativeHandle {
+                        fds: Vec::new(),
+                        ints: Vec::new(),
+                    },
+                })
+                .collect();
+            let _ = self.0.callback.r#processCaptureResult(&[CaptureResult {
+                frameNumber: req.frame_number,
+                fmqResultSize: 0,
+                result: CameraMetadata {
+                    metadata: Vec::new(),
+                },
+                outputBuffers: out_buffers,
+                inputBuffer: StreamBuffer {
+                    streamId: -1,
+                    bufferId: 0,
+                    buffer: NativeHandle {
+                        fds: Vec::new(),
+                        ints: Vec::new(),
+                    },
+                    status: BufferStatus::OK,
+                    acquireFence: NativeHandle {
+                        fds: Vec::new(),
+                        ints: Vec::new(),
+                    },
+                    releaseFence: NativeHandle {
+                        fds: Vec::new(),
+                        ints: Vec::new(),
+                    },
+                },
+                partialResult: 1,
+                physicalCameraMetadata: Vec::new(),
+            }]);
+        }
+        Ok(())
+    }
+
+    fn r#getCaptureRequestMetadataQueue(&self) -> BinderResult<MQDescriptor<i8, SynchronizedReadWrite>> {
+        to_aidl_mq_descriptor(&self.0.req_desc)
+            .map_err(|_| Status::from(ExceptionCode::ServiceSpecific))
+    }
+
+    fn r#getCaptureResultMetadataQueue(&self) -> BinderResult<MQDescriptor<i8, SynchronizedReadWrite>> {
+        to_aidl_mq_descriptor(&self.0.res_desc)
+            .map_err(|_| Status::from(ExceptionCode::ServiceSpecific))
+    }
+
+    fn r#isReconfigurationRequired(
+        &self,
+        _old_session_params: &CameraMetadata,
+        _new_session_params: &CameraMetadata,
+    ) -> BinderResult<bool> {
+        Ok(false)
+    }
+
+    fn r#processCaptureRequest(
+        &self,
+        requests: &[CaptureRequest],
+        caches_to_remove: &[BufferCache],
+    ) -> BinderResult<i32> {
+        let (lock, cv) = &*self.0.state;
+        let mut guard = lock.lock().unwrap();
+        for c in caches_to_remove {
+            guard.buffers.remove(&(c.streamId, c.bufferId));
+        }
+
+        let mut count = 0i32;
+        for req in requests {
+            if req.fmqSettingsSize > 0 {
+                let mut fmq = self.0.req_fmq.lock().unwrap();
+                let mut drain = vec![0i8; req.fmqSettingsSize as usize];
+                let _ = fmq.read(&mut drain);
+            }
+            let mut outputs = Vec::with_capacity(req.outputBuffers.len());
+            for buf in &req.outputBuffers {
+                if !buf.buffer.fds.is_empty() {
+                    let mut owned = Vec::with_capacity(buf.buffer.fds.len());
+                    for pfd in &buf.buffer.fds {
+                        if let Ok(d) = dup_fd(pfd.as_raw_fd()) {
+                            owned.push(d);
+                        }
+                    }
+                    guard.buffers.insert(
+                        (buf.streamId, buf.bufferId),
+                        CachedBuffer {
+                            fds: owned,
+                            ints: buf.buffer.ints.clone(),
+                        },
+                    );
+                }
+                outputs.push(StreamBuffer {
+                    streamId: buf.streamId,
+                    bufferId: buf.bufferId,
+                    buffer: NativeHandle {
+                        fds: Vec::new(),
+                        ints: Vec::new(),
+                    },
+                    status: BufferStatus::OK,
+                    acquireFence: NativeHandle {
+                        fds: Vec::new(),
+                        ints: Vec::new(),
+                    },
+                    releaseFence: NativeHandle {
+                        fds: Vec::new(),
+                        ints: Vec::new(),
+                    },
+                });
+            }
+            guard.pending.push_back(PendingRequest {
+                frame_number: req.frameNumber,
+                outputs,
+            });
+            count += 1;
+        }
+        cv.notify_all();
+        Ok(count)
+    }
+
+    fn r#signalStreamFlush(&self, _stream_ids: &[i32], _stream_config_counter: i32) -> BinderResult<()> {
+        Ok(())
+    }
+
+    fn r#switchToOffline(
+        &self,
+        _cb: &Strong<dyn ICameraDeviceCallback>,
+        _streams_to_keep: &[i32],
+        _offline_session_info: &mut CameraOfflineSessionInfo,
+    ) -> BinderResult<Strong<dyn ICameraOfflineSession>> {
+        Err(cam_err(CamStatus::OPERATION_NOT_SUPPORTED))
+    }
+
+    fn r#repeatingRequestEnd(&self, _frame_number: i32, _stream_ids: &[i32]) -> BinderResult<()> {
+        Ok(())
+    }
+}
+
+struct CameraDevice {
+    camera_id: u32,
+    host: Arc<HostClient>,
+}
+
+impl Interface for CameraDevice {}
+
+impl ICameraDevice for CameraDevice {
+    fn r#getCameraCharacteristics(&self) -> BinderResult<CameraMetadata> {
+        let facing_front = self.camera_id == 1;
+        let orientation = if facing_front { 270 } else { 90 };
+        Ok(CameraMetadata {
+            metadata: metadata::build_static_characteristics(facing_front, orientation),
+        })
+    }
+
+    fn r#getPhysicalCameraCharacteristics(
+        &self,
+        _physical_camera_id: &str,
+    ) -> BinderResult<CameraMetadata> {
+        Err(cam_err(CamStatus::ILLEGAL_ARGUMENT))
+    }
+
+    fn r#getResourceCost(&self) -> BinderResult<CameraResourceCost> {
+        Ok(CameraResourceCost {
+            resourceCost: 50,
+            conflictingDevices: Vec::new(),
+        })
+    }
+
+    fn r#isStreamCombinationSupported(
+        &self,
+        _streams: &StreamConfiguration,
+    ) -> BinderResult<bool> {
+        Ok(true)
+    }
+
+    fn r#open(
+        &self,
+        callback: &Strong<dyn ICameraDeviceCallback>,
+    ) -> BinderResult<Strong<dyn ICameraDeviceSession>> {
+        match self.host.open(self.camera_id) {
+            Ok(STATUS_OK) => {}
+            Ok(status) => return Err(cam_err(map_host_status(status))),
+            Err(_) => return Err(cam_err(CamStatus::CAMERA_DISCONNECTED)),
+        }
+        CameraDeviceSession::new(self.camera_id, Arc::clone(&self.host), callback.clone())
+            .map_err(|_| cam_err(CamStatus::INTERNAL_ERROR))
+    }
+
+    fn r#openInjectionSession(
+        &self,
+        _callback: &Strong<dyn ICameraDeviceCallback>,
+    ) -> BinderResult<Strong<dyn ICameraInjectionSession>> {
+        Err(cam_err(CamStatus::OPERATION_NOT_SUPPORTED))
+    }
+
+    fn r#setTorchMode(&self, on: bool) -> BinderResult<()> {
+        let _ = self.host.set_control(self.camera_id, on, 100);
+        Ok(())
+    }
+
+    fn r#turnOnTorchWithStrengthLevel(&self, _torch_strength: i32) -> BinderResult<()> {
+        Err(cam_err(CamStatus::OPERATION_NOT_SUPPORTED))
+    }
+
+    fn r#getTorchStrengthLevel(&self) -> BinderResult<i32> {
+        Err(cam_err(CamStatus::OPERATION_NOT_SUPPORTED))
+    }
+}
+
+struct CameraProvider {
+    host: Arc<HostClient>,
+    callback: Mutex<Option<Strong<dyn ICameraProviderCallback>>>,
+}
+
+impl Interface for CameraProvider {}
+
+impl ICameraProvider for CameraProvider {
+    fn r#setCallback(&self, callback: &Strong<dyn ICameraProviderCallback>) -> BinderResult<()> {
+        *self.callback.lock().unwrap() = Some(callback.clone());
+        let _ = callback.r#cameraDeviceStatusChange(
+            "device@1.1/internal/0",
+            CameraDeviceStatus::PRESENT,
+        );
+        let _ = callback.r#cameraDeviceStatusChange(
+            "device@1.1/internal/1",
+            CameraDeviceStatus::PRESENT,
+        );
+        Ok(())
+    }
+
+    fn r#getVendorTags(&self) -> BinderResult<Vec<VendorTagSection>> {
+        Ok(Vec::new())
+    }
+
+    fn r#getCameraIdList(&self) -> BinderResult<Vec<String>> {
+        Ok(vec![
+            "device@1.1/internal/0".to_string(),
+            "device@1.1/internal/1".to_string(),
+        ])
+    }
+
+    fn r#isSetTorchModeSupported(&self) -> BinderResult<bool> {
+        Ok(false)
+    }
+
+    fn r#getCameraDeviceInterface(
+        &self,
+        camera_device_name: &str,
+    ) -> BinderResult<Strong<dyn ICameraDevice>> {
+        let Some(camera_id) = parse_camera_id(camera_device_name) else {
+            return Err(cam_err(CamStatus::ILLEGAL_ARGUMENT));
+        };
+        Ok(BnCameraDevice::new_binder(CameraDevice {
+            camera_id,
+            host: Arc::clone(&self.host),
+        }))
+    }
+
+    fn r#notifyDeviceStateChange(&self, _new_state: i64) -> BinderResult<()> {
+        Ok(())
+    }
+
+    fn r#getConcurrentCameraIds(&self) -> BinderResult<Vec<ConcurrentCameraIdCombination>> {
+        Ok(Vec::new())
+    }
+
+    fn r#isConcurrentStreamCombinationSupported(
+        &self,
+        _combinations: &[CameraIdAndStreamCombination],
+    ) -> BinderResult<bool> {
+        Ok(false)
+    }
+}
+
+fn serve(device: u64, context: &str) -> Result<()> {
+    ssal_binder_service::init(device, context)?;
+    let provider = BnCameraProvider::new_binder(CameraProvider {
+        host: HostClient::new(),
+        callback: Mutex::new(None),
+    });
+    ssal_binder_service::register(HAL, provider)?;
+    let _ = rsbinder::ProcessState::join_thread_pool();
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let result = match args.get(1).map(String::as_str) {
+        Some("serve") if args.len() == 4 => args[2]
+            .parse()
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
+            .and_then(|device| serve(device, &args[3])),
+        _ => Err("usage: ssal-virtual-camera serve <device> <context>".into()),
+    };
+    if let Err(error) = result {
+        eprintln!("ssal-virtual-camera: {error}");
+        std::process::exit(1);
+    }
+}
