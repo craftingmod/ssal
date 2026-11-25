@@ -162,14 +162,32 @@ fn start_input_listener(socket_path: &Path) -> Option<OwnedFd> {
     Some(listener)
 }
 
-fn spawn_input_accept_relay(listener: OwnedFd) {
-    std::thread::Builder::new()
+struct InputRelay {
+    listener: OwnedFd,
+    stop: std::sync::mpsc::Sender<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for InputRelay {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        unsafe { libc::shutdown(self.listener.as_raw_fd(), libc::SHUT_RDWR) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn spawn_input_accept_relay(listener: OwnedFd) -> Option<InputRelay> {
+    let accept_listener = listener.try_clone().ok()?;
+    let (stop, stopped) = std::sync::mpsc::channel();
+    let thread = std::thread::Builder::new()
         .name("ssal-input-accept".into())
         .spawn(move || {
             loop {
                 let peer = unsafe {
                     libc::accept4(
-                        listener.as_raw_fd(),
+                        accept_listener.as_raw_fd(),
                         std::ptr::null_mut(),
                         std::ptr::null_mut(),
                         libc::SOCK_CLOEXEC,
@@ -177,6 +195,9 @@ fn spawn_input_accept_relay(listener: OwnedFd) {
                 };
                 if peer < 0 {
                     let err = io::Error::last_os_error();
+                    if stopped.try_recv().is_ok() {
+                        break;
+                    }
                     if err.raw_os_error() == Some(libc::EINTR) {
                         continue;
                     }
@@ -184,6 +205,9 @@ fn spawn_input_accept_relay(listener: OwnedFd) {
                     break;
                 }
                 let peer_fd = unsafe { OwnedFd::from_raw_fd(peer) };
+                if stopped.try_recv().is_ok() {
+                    break;
+                }
                 let mut stream =
                     match UnixStream::connect(format!("{}/run/ssald.sock", ssal::unix::ROOT)) {
                         Ok(s) => s,
@@ -192,6 +216,14 @@ fn spawn_input_accept_relay(listener: OwnedFd) {
                             continue;
                         }
                     };
+                let timeout = Some(Duration::from_secs(3));
+                if let Err(e) = stream
+                    .set_read_timeout(timeout)
+                    .and_then(|()| stream.set_write_timeout(timeout))
+                {
+                    eprintln!("GUEST_INPUT_INJECTOR=WARN ssald_timeout_err={e}");
+                    continue;
+                }
                 let req = ssal::unix::Request {
                     version: ssal::unix::VERSION,
                     command: "register-input".into(),
@@ -209,18 +241,35 @@ fn spawn_input_accept_relay(listener: OwnedFd) {
                     eprintln!("GUEST_INPUT_INJECTOR=WARN ssald_send_err={e}");
                     continue;
                 }
+                drop(peer_fd);
                 let mut line = String::new();
-                if io::BufReader::new(stream).read_line(&mut line).is_ok() {
+                let mut stream = io::BufReader::new(stream);
+                if stream.read_line(&mut line).is_ok() {
                     if let Ok(resp) = serde_json::from_str::<ssal::unix::Response>(&line) {
                         if resp.ok {
                             println!("GUEST_INPUT_INJECTOR=PASS {}", resp.message);
+                            unsafe { libc::shutdown(accept_listener.as_raw_fd(), libc::SHUT_RDWR) };
+                            drop(accept_listener);
+                            let _ = stopped.recv();
+                            let released = stream
+                                .get_ref()
+                                .shutdown(std::net::Shutdown::Write)
+                                .and_then(|()| stream.read(&mut [0]));
+                            if !matches!(released, Ok(0)) {
+                                eprintln!("GUEST_INPUT_INJECTOR=WARN ssald_release={released:?}");
+                            }
                             break;
                         }
                     }
                 }
             }
         })
-        .ok();
+        .ok()?;
+    Some(InputRelay {
+        listener,
+        stop,
+        thread: Some(thread),
+    })
 }
 
 pub(crate) fn retest_surfaceflinger(
@@ -1619,6 +1668,7 @@ pub(crate) fn verify(
     }
     let mut property_service = None;
     let mut shell_environment = None;
+    let mut input_relay = None;
     let result = (|| {
         {
             property_service = Some(start_property_service(
@@ -2270,8 +2320,9 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                         .args(["sepolicy", "patch", &rule])
                         .status();
                 }
-                if let Some(listener) = start_input_listener(&root.join("dev/socket/ssal-input.sock")) {
-                    spawn_input_accept_relay(listener);
+                input_relay = start_input_listener(&root.join("dev/socket/ssal-input.sock"))
+                    .and_then(spawn_input_accept_relay);
+                if input_relay.is_some() {
                     let mut injector_env = vec![
                         ("BOOTCLASSPATH", classpaths.boot.as_str()),
                         ("SYSTEMSERVERCLASSPATH", classpaths.system_server.as_str()),
@@ -2808,6 +2859,7 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
         isolated(root, userdata)?;
         Ok(())
     })();
+    drop(input_relay);
     let mut cleanup_errors = Vec::new();
     if let Some(environment) = shell_environment.take() {
         match environment.finish() {
@@ -3208,6 +3260,18 @@ fn start_statsd(root: &Path) -> io::Result<Service> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_relay_closes_listener_without_an_injector() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("ssal-input-{}.sock", std::process::id()));
+        let listener = start_input_listener(&path).expect("input listener should bind");
+        let relay = spawn_input_accept_relay(listener).expect("input relay should start");
+        drop(relay);
+        let connection = UnixStream::connect(&path);
+        fs::remove_file(&path)?;
+        assert_eq!(connection.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+        Ok(())
+    }
 
     #[test]
     fn common_workers_share_live_property_readiness() {

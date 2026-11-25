@@ -268,9 +268,8 @@ fn handle(
             let Some(fd) = fd else {
                 return reply(&mut stream, false, "input socket fd required");
             };
-            super::presenter_relay::set_input_fd(&relay, fd);
             log(&root, "registered guest input injector fd");
-            reply(&mut stream, true, "input fd registered")
+            super::presenter_relay::register_input(&relay, stream, fd)
         }
         "switch" if !req.image_name.as_deref().is_some_and(valid_image_name) => reply(&mut stream, false, "invalid image name"),
         "switch" | "return" => reply(&mut stream, false, crate::service_contract::blocked_summary()?),

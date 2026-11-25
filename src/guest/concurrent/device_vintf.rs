@@ -77,8 +77,7 @@ const UNAVAILABLE_FEATURES_XML: &str = r#"<?xml version="1.0" encoding="utf-8"?>
     <unavailable-feature name="android.hardware.fingerprint" />
     <unavailable-feature name="android.hardware.biometrics.face" />
 
-    <!-- Wi-Fi -->
-    <unavailable-feature name="android.hardware.wifi" />
+    <!-- Wi-Fi (android.hardware.wifi stays enabled so WifiFrameworkInitializer returns a non-null WifiManager for Settings/SystemUI) -->
     <unavailable-feature name="android.hardware.wifi.direct" />
     <unavailable-feature name="android.hardware.wifi.passpoint" />
     <unavailable-feature name="android.hardware.wifi.aware" />

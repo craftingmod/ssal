@@ -386,3 +386,59 @@ pub(super) fn add_bluetooth_manager_rules(
         ],
     )
 }
+
+pub(super) fn add_wifi_agent_rules(
+    plan: &mut Plan,
+    native_rules: &mut BTreeMap<String, Vec<native::PolicyCommand>>,
+) -> std::io::Result<()> {
+    let (Some(shell), Some(wifi_service)) = (
+        plan.types.get("shell").cloned(),
+        plan.types.get("wifi_service").cloned(),
+    ) else {
+        return Ok(());
+    };
+    let mut rules: Vec<(String, String, &'static str, &'static [&'static str])> = vec![(
+        shell.clone(),
+        wifi_service,
+        "service_manager",
+        &["add", "find"],
+    )];
+    for client_name in [
+        "system_server",
+        "system_app",
+        "platform_app",
+        "priv_app",
+        "untrusted_app",
+        "untrusted_app_32",
+        "untrusted_app_30",
+        "untrusted_app_29",
+        "untrusted_app_27",
+        "untrusted_app_25",
+        "shell",
+    ] {
+        let Some(client) = plan.types.get(client_name).cloned() else {
+            continue;
+        };
+        rules.push((client.clone(), shell.clone(), "binder", &["call", "transfer"]));
+        rules.push((shell.clone(), client.clone(), "binder", &["transfer"]));
+        rules.push((shell.clone(), client.clone(), "fd", &["use"]));
+        rules.push((shell.clone(), client, "fifo_file", &["write"]));
+    }
+    for (source, target, class, permissions) in rules {
+        let rule = format!(
+            "allow {source} {target} {class} {{ {} }}",
+            permissions.join(" ")
+        );
+        for permission in permissions {
+            native::record(
+                native_rules,
+                rule.clone(),
+                1,
+                1,
+                &[&source, &target, class, permission],
+            );
+        }
+        plan.rules.insert(rule);
+    }
+    Ok(())
+}

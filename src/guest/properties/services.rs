@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
@@ -22,6 +22,8 @@ pub struct SocketDefinition {
     pub gid: u32,
     #[serde(default)]
     pub context: Option<String>,
+    #[serde(default)]
+    pub seqpacket: bool,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -148,6 +150,40 @@ struct ResolvedSocket {
     uid: u32,
     gid: u32,
     context: Option<String>,
+    seqpacket: bool,
+}
+
+fn bind_seqpacket(path: &std::ffi::CStr) -> io::Result<OwnedFd> {
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let bytes = path.to_bytes_with_nul();
+    if bytes.len() > address.sun_path.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Guest socket path too long",
+        ));
+    }
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (target, &byte) in address.sun_path.iter_mut().zip(bytes) {
+        *target = byte as libc::c_char;
+    }
+    let raw =
+        unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let socket = unsafe { OwnedFd::from_raw_fd(raw) };
+    let length = std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len();
+    if unsafe {
+        libc::bind(
+            raw,
+            (&address as *const libc::sockaddr_un).cast(),
+            length as libc::socklen_t,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(socket)
 }
 
 #[repr(C)]
@@ -294,21 +330,35 @@ impl Service {
                 crate::platform::process::join_cgroups(&groups)?;
                 for (fd, spec) in &socket_specs {
                     let path = std::path::Path::new("/dev/socket").join(&spec.name);
+                    let cpath = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
                     if let Err(error) = fs::remove_file(&path) {
                         if error.kind() != io::ErrorKind::NotFound {
                             return Err(error);
                         }
                     }
-                    if let Some(sock_ctx) = &spec.context {
-                        fs::write("/proc/thread-self/attr/sockcreate", format!("{sock_ctx}\0"))?;
-                        fs::write("/proc/thread-self/attr/fscreate", format!("{sock_ctx}\0"))?;
+                    let socket_context = if spec.seqpacket {
+                        Some(&context)
+                    } else {
+                        spec.context.as_ref()
+                    };
+                    if let Some(context) = socket_context {
+                        fs::write("/proc/thread-self/attr/sockcreate", format!("{context}\0"))?;
                     }
-                    let bound = UnixListener::bind(&path)?;
-                    if spec.context.is_some() {
+                    if let Some(context) = &spec.context {
+                        fs::write("/proc/thread-self/attr/fscreate", format!("{context}\0"))?;
+                    }
+                    // adbd listens on the inherited SEQPACKET fd itself.
+                    let bound: OwnedFd = if spec.seqpacket {
+                        bind_seqpacket(&cpath)?
+                    } else {
+                        UnixListener::bind(&path)?.into()
+                    };
+                    if socket_context.is_some() {
                         fs::write("/proc/thread-self/attr/sockcreate", b"\0")?;
+                    }
+                    if spec.context.is_some() {
                         fs::write("/proc/thread-self/attr/fscreate", b"\0")?;
                     }
-                    let cpath = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
                     if libc::chown(cpath.as_ptr(), spec.uid, spec.gid) != 0 {
                         return Err(io::Error::last_os_error());
                     }
@@ -533,6 +583,7 @@ impl Registry {
                     uid: socket.uid,
                     gid: socket.gid,
                     context,
+                    seqpacket: socket.seqpacket,
                 });
             }
             let name = definition.name.clone();
@@ -747,6 +798,30 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn seqpacket_socket_is_bound_for_daemon_to_listen() -> io::Result<()> {
+        let root = super::super::tests::temp_dir("adbd-socket");
+        let path = root.join("adbd");
+        let cpath = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
+        let socket = bind_seqpacket(&cpath)?;
+        let mut kind: libc::c_int = 0;
+        let mut length = std::mem::size_of_val(&kind) as libc::socklen_t;
+        let result = unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_TYPE,
+                (&mut kind as *mut libc::c_int).cast(),
+                &mut length,
+            )
+        };
+        assert_eq!(result, 0);
+        assert_eq!(kind, libc::SOCK_SEQPACKET);
+        assert_eq!(unsafe { libc::listen(socket.as_raw_fd(), 4) }, 0);
+        fs::remove_file(path)?;
+        fs::remove_dir(root)
+    }
 
     fn definition(name: &str) -> ServiceDefinition {
         ServiceDefinition {

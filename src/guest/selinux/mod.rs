@@ -13,7 +13,7 @@ pub mod native;
 pub mod runtime;
 mod symbols;
 
-const VERSION: u32 = 93;
+const VERSION: u32 = 96;
 
 const HOST_MLS_ATTRIBUTES: &[&str] = &[
     "mlstrustedsubject",
@@ -1260,20 +1260,34 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
                 plan.rules.insert(rule);
             }
         }
-        if let Some(zygote_socket) = plan.types.get("zygote_socket") {
+        for socket in ["zygote_socket", "adbd_socket"] {
+            let Some(socket) = plan.types.get(socket) else {
+                continue;
+            };
             for permission in ["create", "setattr", "unlink", "getattr"] {
-                let rule = format!("allow {init} {zygote_socket} sock_file {{ {permission} }}");
+                let rule = format!("allow {init} {socket} sock_file {{ {permission} }}");
                 native::record(
                     &mut native_rules,
                     rule.clone(),
                     1,
                     1,
-                    &[init, zygote_socket, "sock_file", permission],
+                    &[init, socket, "sock_file", permission],
                 );
                 plan.rules.insert(rule);
             }
         }
         if let Some(adbd) = plan.types.get("adbd") {
+            for permission in ["create", "bind"] {
+                let rule = format!("allow {init} {adbd} unix_stream_socket {{ {permission} }}");
+                native::record(
+                    &mut native_rules,
+                    rule.clone(),
+                    1,
+                    1,
+                    &[init, adbd, "unix_stream_socket", permission],
+                );
+                plan.rules.insert(rule);
+            }
             for (src, dst) in [(init, adbd)]
                 .into_iter()
                 .chain(plan.types.get("shell").map(|shell| (adbd, shell)))
@@ -1527,6 +1541,29 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
                         1,
                         1,
                         &[appdomain, composer, "fd", "use"],
+                    );
+                }
+            }
+            // Apps with per-user MCS categories (e.g. s0:c512,c768) write to pipe FDs owned by system_server.
+            if let Some(system_server) = plan.types.get("system_server") {
+                let mls_rule = format!("typeattribute {system_server} mlstrustedobject");
+                if plan.rules.insert(mls_rule.clone()) {
+                    native::record(
+                        &mut native_rules,
+                        mls_rule,
+                        5,
+                        0,
+                        &[system_server, "mlstrustedobject"],
+                    );
+                }
+                let rule = format!("allow {appdomain} {system_server} fifo_file {{ write }}");
+                if plan.rules.insert(rule.clone()) {
+                    native::record(
+                        &mut native_rules,
+                        rule,
+                        1,
+                        1,
+                        &[appdomain, system_server, "fifo_file", "write"],
                     );
                 }
             }
@@ -1958,6 +1995,7 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
     concurrent::add_sensors_rules(&mut plan, &mut native_rules)?;
     concurrent::add_vibrator_rules(&mut plan, &mut native_rules)?;
     concurrent::add_bluetooth_manager_rules(&mut plan, &mut native_rules)?;
+    concurrent::add_wifi_agent_rules(&mut plan, &mut native_rules)?;
     plan.native_rules = native_rules;
     // Partial offline fixtures remain supported; mounted preparation requires these types.
     if ["init", "socket_device", "property_socket"]
@@ -2944,6 +2982,24 @@ mod tests {
                 "missing native rule: {expected}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn appdomain_can_write_system_server_fifo_file() -> io::Result<()> {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "system/etc/selinux/plat_sepolicy.cil".into(),
+            "(type platform_app) (type system_server) (type binder_device) (typeattribute appdomain) (typeattributeset appdomain (platform_app)) (allow appdomain binder_device (chr_file (read)))".into(),
+        );
+        let plan = generate("p0002", &files)?;
+        let expected_mls = "typeattribute ssal_p0002_system_server mlstrustedobject";
+        let expected_av =
+            "allow ssal_p0002_appdomain ssal_p0002_system_server fifo_file { write }";
+        assert!(plan.rules.contains(expected_mls));
+        assert!(plan.native_rules.contains_key(expected_mls));
+        assert!(plan.rules.contains(expected_av));
+        assert!(plan.native_rules.contains_key(expected_av));
         Ok(())
     }
 }

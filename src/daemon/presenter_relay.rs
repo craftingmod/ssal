@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -153,8 +154,35 @@ pub(crate) fn set_composer_fd(relay: &RelayHandle, fd: OwnedFd) {
     reset_app(&mut app);
 }
 
-pub(crate) fn set_input_fd(relay: &RelayHandle, fd: OwnedFd) {
-    *relay.input_fd.lock().unwrap() = Some(Arc::new(fd));
+pub(crate) fn register_input(
+    relay: &RelayHandle,
+    mut stream: UnixStream,
+    fd: OwnedFd,
+) -> io::Result<()> {
+    stream.set_read_timeout(None)?;
+    let fd = Arc::new(fd);
+    let registration = Arc::downgrade(&fd);
+    *relay.input_fd.lock().unwrap() = Some(fd);
+
+    let result = (|| {
+        ssal::unix::reply(&mut stream, true, "input fd registered")?;
+        if stream.read(&mut [0])? != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected input registration data",
+            ));
+        }
+        Ok(())
+    })();
+    let mut input = relay.input_fd.lock().unwrap();
+    if input
+        .as_ref()
+        .is_some_and(|fd| Arc::as_ptr(fd) == registration.as_ptr())
+    {
+        *input = None;
+    }
+    // The worker waits for EOF on this stream before unmounting Guest /dev.
+    result
 }
 
 pub(crate) fn start(root: &Path) -> RelayHandle {
@@ -652,8 +680,8 @@ fn input_pump_loop(relay: RelayHandle) {
                 continue;
             }
 
-            let input_fd = relay.input_fd.lock().unwrap().clone();
-            if let Some(ref in_fd) = input_fd {
+            let mut input_fd = relay.input_fd.lock().unwrap();
+            if let Some(in_fd) = input_fd.as_ref() {
                 let sent = unsafe {
                     libc::send(
                         in_fd.as_raw_fd(),
@@ -667,10 +695,7 @@ fn input_pump_loop(relay: RelayHandle) {
                         .raw_os_error()
                         .unwrap_or(libc::EIO);
                     if err != libc::EAGAIN && err != libc::EWOULDBLOCK {
-                        let mut guard = relay.input_fd.lock().unwrap();
-                        if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, in_fd)) {
-                            *guard = None;
-                        }
+                        *input_fd = None;
                         eprintln!("ssald_presenter_relay_input_disconnected");
                     }
                 }
@@ -682,6 +707,37 @@ fn input_pump_loop(relay: RelayHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_registration_releases_fd_before_control_eof() -> io::Result<()> {
+        use std::io::BufRead;
+        use std::net::Shutdown;
+
+        let relay = RelayHandle {
+            allowlist: Default::default(),
+            composer_fd: Default::default(),
+            input_fd: Default::default(),
+            app_fd: Default::default(),
+        };
+        let (control, server) = UnixStream::pair()?;
+        let (mut injector, fd) = UnixStream::pair()?;
+        let timeout = Some(Duration::from_secs(2));
+        control.set_read_timeout(timeout)?;
+        injector.set_read_timeout(timeout)?;
+        let handle = relay.clone();
+        let worker = std::thread::spawn(move || register_input(&handle, server, fd.into()));
+        let mut control = io::BufReader::new(control);
+        let mut response = String::new();
+        control.read_line(&mut response)?;
+        assert!(serde_json::from_str::<ssal::unix::Response>(&response)?.ok);
+        assert!(relay.input_fd.lock().unwrap().is_some());
+
+        control.get_ref().shutdown(Shutdown::Write)?;
+        assert_eq!(control.read(&mut [0])?, 0);
+        assert_eq!(injector.read(&mut [0])?, 0);
+        assert!(relay.input_fd.lock().unwrap().is_none());
+        worker.join().unwrap()
+    }
 
     #[test]
     fn accepts_key_and_touch_packets() {
