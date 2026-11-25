@@ -4,7 +4,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     mpsc::{SyncSender, TrySendError},
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
 };
 
 use crate::release;
@@ -604,6 +604,8 @@ fn control_loop(
 ) {
     let mut waiting: BTreeMap<(u64, i32), OwnedFd> = BTreeMap::new();
     let mut buf = [0u8; 64];
+    let mut last_refresh_mhz: Option<u32> = None;
+    let refresh_rate_sync = RefreshRateSync::spawn();
     loop {
         let mut events = vec![libc::pollfd {
             fd: rx_fd.as_raw_fd(),
@@ -676,8 +678,12 @@ fn control_loop(
         if !fds.is_empty() {
             continue;
         }
-        if let Some(mode) = parse_display_mode(packet) {
+        if let Some((mode, refresh_mhz)) = parse_display_info(packet) {
             display_modes.lock().unwrap().update(mode);
+            if last_refresh_mhz != Some(refresh_mhz) {
+                last_refresh_mhz = Some(refresh_mhz);
+                refresh_rate_sync.set(refresh_mhz);
+            }
             continue;
         }
         if let Some((period_ns, anchor_ns)) = parse_vsync_anchor(packet, crate::monotonic_ns()) {
@@ -686,6 +692,9 @@ fn control_loop(
         }
         if matches!(packet, b"V" | b"Q") {
             display_modes.lock().unwrap().anchor_ns = None;
+        }
+        if packet == b"Q" {
+            last_refresh_mhz = None;
         }
         let mut last = last_frame.lock().unwrap();
         let mut guard = peer.lock().unwrap();
@@ -761,7 +770,101 @@ fn finish_release(releases: &Mutex<Option<release::Tracker>>, seq: u64, slot: i3
     }
 }
 
-fn parse_display_mode(packet: &[u8]) -> Option<DisplayMode> {
+struct RefreshRateSync {
+    state: Arc<(Mutex<(Option<u32>, bool)>, Condvar)>,
+}
+
+impl RefreshRateSync {
+    fn spawn() -> Self {
+        let state = Arc::new((Mutex::new((None, false)), Condvar::new()));
+        let worker_state = Arc::clone(&state);
+        std::thread::spawn(move || {
+            let (lock, cvar) = &*worker_state;
+            loop {
+                let refresh_mhz = {
+                    let mut guard = lock.lock().unwrap();
+                    while guard.0.is_none() && !guard.1 {
+                        guard = cvar.wait(guard).unwrap();
+                    }
+                    if guard.1 && guard.0.is_none() {
+                        return;
+                    }
+                    guard.0.take()
+                };
+                if let Some(mhz) = refresh_mhz {
+                    apply_refresh_rate_settings(mhz);
+                }
+            }
+        });
+        Self { state }
+    }
+
+    fn set(&self, refresh_mhz: u32) {
+        let (lock, cvar) = &*self.state;
+        let mut guard = lock.lock().unwrap();
+        guard.0 = Some(refresh_mhz);
+        cvar.notify_one();
+    }
+}
+
+impl Drop for RefreshRateSync {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.state;
+        let mut guard = lock.lock().unwrap();
+        guard.1 = true;
+        cvar.notify_one();
+    }
+}
+
+fn format_refresh_hz(refresh_mhz: u32) -> String {
+    let whole = refresh_mhz / 1000;
+    let frac = refresh_mhz % 1000;
+    if frac == 0 {
+        whole.to_string()
+    } else {
+        format!("{whole}.{frac:03}")
+            .trim_end_matches('0')
+            .to_string()
+    }
+}
+
+fn system_server_present() -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
+            if comm.trim() == "system_server" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn apply_refresh_rate_settings(refresh_mhz: u32) {
+    if !system_server_present() {
+        return;
+    }
+    let hz = format_refresh_hz(refresh_mhz);
+    for key in ["min_refresh_rate", "peak_refresh_rate"] {
+        let _ = std::process::Command::new("/system/bin/settings")
+            .args(["put", "system", key, &hz])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+fn parse_display_info(packet: &[u8]) -> Option<(DisplayMode, u32)> {
     let [magic, version, width, height, refresh] = packet.as_chunks::<4>().0 else {
         return None;
     };
@@ -770,6 +873,7 @@ fn parse_display_mode(packet: &[u8]) -> Option<DisplayMode> {
     }
     let width = i32::from_le_bytes(*width);
     let height = i32::from_le_bytes(*height);
+    let refresh_mhz = u32::from_le_bytes(*refresh);
     if u32::from_le_bytes(*magic) != DISPLAY_MAGIC
         || u32::from_le_bytes(*version) != PACKET_VERSION
         || !(1..=4096).contains(&width)
@@ -777,11 +881,18 @@ fn parse_display_mode(packet: &[u8]) -> Option<DisplayMode> {
     {
         return None;
     }
-    Some(DisplayMode {
-        width,
-        height,
-        period_ns: display_period_ns(u32::from_le_bytes(*refresh))?,
-    })
+    Some((
+        DisplayMode {
+            width,
+            height,
+            period_ns: display_period_ns(refresh_mhz)?,
+        },
+        refresh_mhz,
+    ))
+}
+
+fn parse_display_mode(packet: &[u8]) -> Option<DisplayMode> {
+    parse_display_info(packet).map(|(mode, _)| mode)
 }
 
 fn display_period_ns(refresh_mhz: u32) -> Option<i32> {
@@ -823,6 +934,15 @@ mod tests {
         assert_eq!(parse_display_mode(&packet[..19]), None);
         packet[16..].copy_from_slice(&0u32.to_le_bytes());
         assert_eq!(parse_display_mode(&packet), None);
+    }
+
+    #[test]
+    fn format_refresh_hz_formats_integer_and_fractional_millihertz() {
+        assert_eq!(format_refresh_hz(60_000), "60");
+        assert_eq!(format_refresh_hz(120_000), "120");
+        assert_eq!(format_refresh_hz(119_880), "119.88");
+        assert_eq!(format_refresh_hz(90_500), "90.5");
+        assert_eq!(format_refresh_hz(60_005), "60.005");
     }
 
     #[test]
