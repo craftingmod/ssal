@@ -13,7 +13,7 @@ pub mod native;
 pub mod runtime;
 mod symbols;
 
-const VERSION: u32 = 98;
+const VERSION: u32 = 99;
 
 const HOST_MLS_ATTRIBUTES: &[&str] = &[
     "mlstrustedsubject",
@@ -1280,6 +1280,10 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
             }
         }
         if let Some(logd) = plan.types.get("logd") {
+            // The Guest linker can carry a launcher-owned descriptor across exec.
+            let rule = format!("allow {logd} ksu fd {{ use }}");
+            native::record(&mut native_rules, rule.clone(), 1, 1, &[logd, "ksu", "fd", "use"]);
+            plan.rules.insert(rule);
             for (class, permissions) in [
                 ("unix_stream_socket", &["create", "bind"][..]),
                 ("unix_dgram_socket", &["create", "bind", "setopt"][..]),
@@ -2436,7 +2440,7 @@ mod tests {
         inputs
             .get_mut("system/etc/selinux/plat_sepolicy.cil")
             .unwrap()
-            .push_str(" (type surfaceflinger) (type installd)");
+            .push_str(" (type surfaceflinger) (type installd) (type logd)");
         let plan = generate("p0001", &inputs)?;
         let rules: Vec<_> = plan
             .rules
@@ -2444,7 +2448,16 @@ mod tests {
             .filter(|r| r.contains(" ksu "))
             .cloned()
             .collect();
-        assert_eq!(rules.len(), 27);
+        assert_eq!(rules.len(), 28);
+        let logd_rule = "allow ssal_p0001_logd ksu fd { use }".to_owned();
+        assert!(rules.contains(&logd_rule));
+        assert_eq!(
+            native::encode(&plan, &[logd_rule])?
+                .iter()
+                .map(|batch| batch.commands)
+                .sum::<usize>(),
+            1
+        );
         assert!(rules.contains(&"allow ssal_p0001_shell ksu fifo_file { read }".to_owned()));
         for permission in ["getattr", "ioctl"] {
             let rule = format!("allow ssal_p0001_shell ksu fifo_file {{ {permission} }}");
