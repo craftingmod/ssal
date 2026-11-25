@@ -1,10 +1,12 @@
 //! Initial mount layout; service execution requires an explicit disposable probe mode.
 pub(crate) mod apex;
+pub(in crate::guest) mod compiler;
 mod devices;
 mod filesystem;
 pub(crate) mod loop_device;
 pub(crate) mod namespace;
 pub(crate) mod overlay_cache;
+pub(in crate::guest) mod plan;
 pub(in crate::guest) mod profile;
 mod readonly;
 
@@ -72,6 +74,42 @@ fn owned_directory(root: &Path, path: &str, mode: u32, uid: u32, gid: u32) -> io
         return Err(io::Error::last_os_error());
     }
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+
+fn apply_dir_spec(root: &Path, spec: &plan::DirSpec) -> io::Result<()> {
+    match (spec.uid, spec.gid) {
+        (Some(uid), Some(gid)) => owned_directory(root, &spec.path, spec.mode, uid, gid),
+        (None, None) => directory(root, &spec.path, spec.mode).map(|_| ()),
+        _ => Err(io::Error::other(format!(
+            "partial uid/gid for directory '{}'",
+            spec.path
+        ))),
+    }
+}
+
+fn apply_tmpfs_spec(
+    mounts: &mut Mounts,
+    root: &Path,
+    spec: &plan::TmpfsMountSpec,
+) -> io::Result<()> {
+    let target = directory(root, &spec.path, spec.mode)?;
+    mounts.tmpfs(&target, spec.mode)?;
+    if let (Some(uid), Some(gid)) = (spec.uid, spec.gid) {
+        owned_directory(root, &spec.path, spec.mode, uid, gid)?;
+    }
+    for child in &spec.children {
+        apply_tmpfs_spec(mounts, root, child)?;
+    }
+    if spec.readonly {
+        mount(
+            Path::new("tmpfs"),
+            &target,
+            None,
+            libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV,
+            "",
+        )?;
+    }
+    Ok(())
 }
 
 fn ensure_user0_ce_layout(data_root: &Path) -> io::Result<()> {
@@ -247,6 +285,13 @@ pub(super) fn verify(
     } else {
         None
     };
+    let mount_plan = compiler::compile(&compiler::CompileInput {
+        profile,
+        mode,
+        hwbinder,
+        has_policy: policy.is_some(),
+    })?;
+    compiler::write_plan(profile_dir, &mount_plan)?;
     if hwbinder || matches!(
         mode,
         "--guest-processgroup-worker"
@@ -313,8 +358,8 @@ pub(super) fn verify(
                 symlink(format!("/system/{name}"), root.join(name))?;
             }
         }
-        for path in ["data", "dev", "proc", "sys", "vendor", "odm", "vendor_dlkm"] {
-            directory(&root, path, 0o755)?;
+        for dir in &mount_plan.base_dirs {
+            apply_dir_spec(&root, dir)?;
         }
         mounts.bind(userdata, &root.join("data"), false, false)?;
         mount(
@@ -362,44 +407,18 @@ pub(super) fn verify(
             }
             println!("Guest /dev/socket label verified as {actual}");
         }
-        for path in &profile.tmpfs {
-            directory(&root, path, 0o755)?;
-            mounts.tmpfs(&root.join(path), 0o755)?;
+        for spec in &mount_plan.tmpfs_mounts {
+            apply_tmpfs_spec(&mut mounts, &root, spec)?;
         }
-        for entry in &profile.runtime_tmpfs {
-            let mode = u32::from_str_radix(&entry.mode, 8).map_err(io::Error::other)?;
-            let target = directory(&root, &entry.path, mode)?;
-            mounts.tmpfs(&target, mode)?;
-            owned_directory(&root, &entry.path, mode, entry.uid, entry.gid)?;
-            if entry.path == "metadata" {
-                let aconfig = directory(&root, "metadata/aconfig", 0o775)?;
-                mounts.tmpfs(&aconfig, 0o775)?;
-                owned_directory(&root, "metadata/aconfig", 0o775, 0, 1000)?;
-            }
-            if entry.readonly {
-                mount(
-                    Path::new("tmpfs"),
-                    &target,
-                    None,
-                    libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV,
-                    "",
-                )?;
-            }
+        for spec in &mount_plan.special_fs {
+            mounts.attach(
+                Path::new(&spec.source),
+                &root.join(&spec.target),
+                Some(spec.fstype.as_str()),
+                spec.mount_flags()?,
+                &spec.options,
+            )?;
         }
-        mounts.attach(
-            Path::new("proc"),
-            &root.join("proc"),
-            Some("proc"),
-            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
-            "hidepid=2",
-        )?;
-        mounts.attach(
-            Path::new("sysfs"),
-            &root.join("sys"),
-            Some("sysfs"),
-            libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
-            "",
-        )?;
         if crate::guest::cgroup::layout::uses_guest_cgroups(mode) {
             for key in ["SSAL_MEMORY_HIGH", "SSAL_MEMORY_MAX"] {
                 crate::guest::cgroup::memory_limit(std::env::var(key).ok().as_deref())?;
@@ -418,128 +437,48 @@ pub(super) fn verify(
         if mode == "--guest-processgroup-worker" {
             return crate::guest::cgroup::processgroup_probe(&mut mounts, &mut cgroups, &root);
         }
-        for path in profile.host_readonly.iter().filter(|_| !hwbinder) {
-            let source = Path::new("/").join(path);
-            if source.is_dir() {
-                mounts.bind(&source, &root.join(path), true, false)?;
+        for bind in &mount_plan.host_binds {
+            let source = Path::new(&bind.host_source);
+            if !bind.optional || source.is_dir() {
+                let target = guest_path(&root, &bind.guest_target)?;
+                mounts.bind(source, &target, bind.readonly, false)?;
             } else {
-                println!("optional host mount absent: /{path}");
+                println!("optional host mount absent: {}", bind.host_source);
             }
         }
-        for entry in &profile.host_runtime {
-            let source = Path::new("/").join(&entry.path);
-            if source.is_dir() {
-                let target = guest_path(&root, &entry.path)?;
-                mounts.bind(&source, &target, entry.readonly, false)?;
-            }
+        for dir in &mount_plan.storage_dirs {
+            apply_dir_spec(&root, dir)?;
         }
-        if policy.is_some() {
-            // Context validation is a kernel query; policy controls remain read-only.
-            mounts.bind(
-                Path::new("/sys/fs/selinux/context"),
-                &guest_path(&root, "sys/fs/selinux/context")?,
-                false,
-                false,
-            )?;
-        }
-        for (path, mode, uid, gid) in [
-            ("mnt/user", 0o755, 0, 0),
-            ("mnt/user/0", 0o755, 0, 0),
-            ("mnt/user/0/self", 0o755, 0, 0),
-            ("mnt/installer", 0o755, 0, 0),
-            ("mnt/androidwritable", 0o755, 0, 0),
-            ("mnt/pass_through", 0o700, 0, 0),
-            ("mnt/pass_through/0", 0o710, 0, 1023),
-            ("mnt/pass_through/0/self", 0o710, 0, 1023),
-            ("mnt/pass_through/0/emulated", 0o710, 0, 1023),
-            ("mnt/pass_through/0/emulated/0", 0o710, 0, 1023),
-            ("mnt/appfuse", 0o711, 0, 0),
-            ("mnt/media_rw", 0o750, 0, 1023),
-            ("mnt/expand", 0o771, 1000, 1000),
-            ("mnt/secure", 0o700, 0, 0),
-            ("mnt/secure/asec", 0o700, 0, 0),
-            ("mnt/asec", 0o755, 0, 1000),
-            ("mnt/obb", 0o755, 0, 1000),
-            ("mnt/runtime", 0o700, 0, 0),
-        ] {
-            owned_directory(&root, path, mode, uid, gid)?;
-        }
-        for view in ["default", "read", "write", "full"] {
-            directory(&root, &format!("mnt/runtime/{view}/self"), 0o755)?;
-            symlink(
-                "/mnt/user/0/primary",
-                root.join(format!("mnt/runtime/{view}/self/primary")),
-            )?;
-        }
-        owned_directory(&root.join("data"), "media", 0o2770, 1023, 1015)?;
-        owned_directory(&root.join("data"), "media/0", 0o2770, 1023, 1015)?;
-        for (path, mode, uid, gid) in [
-            ("anr", 0o775, 1000, 1000),
-            ("misc", 0o1771, 1000, 9998),
-            ("misc/apexdata", 0o711, 0, 0),
-            ("misc/apexdata/com.android.permission", 0o700, 1000, 1000),
-            ("misc/apexdata/com.android.tethering", 0o771, 1000, 1000),
-            ("misc/apexdata/com.android.tethering/netstats", 0o771, 1000, 1000),
-            ("misc/apexdata/com.android.wifi", 0o770, 1000, 1000),
-            ("misc/critical-events", 0o771, 1000, 1000),
-            ("misc/wifi", 0o770, 1000, 1000),
-            ("misc_ce", 0o1771, 1000, 9998),
-            ("misc_ce/0", 0o711, 0, 0),
-            ("misc_ce/0/apexdata", 0o711, 0, 0),
-            ("misc_ce/0/apexdata/com.android.wifi", 0o770, 1000, 1000),
-            ("misc_de", 0o1771, 1000, 9998),
-            ("misc_de/0", 0o711, 0, 0),
-            ("misc_de/0/apexdata", 0o711, 0, 0),
-            ("misc_de/0/apexdata/com.android.permission", 0o700, 1000, 1000),
-            ("misc_de/0/apexdata/com.android.wifi", 0o770, 1000, 1000),
-            ("system", 0o775, 1000, 1000),
-            ("system/dropbox", 0o700, 1000, 1000),
-            ("system/users", 0o775, 1000, 1000),
-            ("system/users/0", 0o775, 1000, 1000),
-            ("system_ce", 0o770, 1000, 1000),
-            ("system_ce/0", 0o770, 1000, 1000),
-            ("system_de", 0o770, 1000, 1000),
-            ("system_de/0", 0o770, 1000, 1000),
-            ("user", 0o711, 1000, 1000),
-            ("user_de", 0o711, 1000, 1000),
-            ("user_de/0", 0o711, 1000, 1000),
-        ] {
-            owned_directory(&root.join("data"), path, mode, uid, gid)?;
+        for dir in &mount_plan.data_dirs {
+            apply_dir_spec(&root, dir)?;
         }
         ensure_user0_ce_layout(&root.join("data"))?;
         owned_directory(&root.join("data"), "data", 0o771, 1000, 1000)?;
-        let media = root.join("data/media");
-        for (source, target) in [
-            ("user_de/0", "data_mirror/data_de/null/0"),
-            ("data", "data_mirror/data_ce/null/0"),
-            ("misc/profiles/cur", "data_mirror/cur_profiles"),
-            ("misc/profiles/ref", "data_mirror/ref_profiles"),
-        ] {
-            let source = directory(&root.join("data"), source, 0o711)?;
-            let target = directory(&root, target, 0o711)?;
-            mounts.bind(&source, &target, false, false)?;
+        for bind in &mount_plan.guest_binds {
+            let source = match bind.source_mode {
+                Some(mode) => directory(&root, &bind.source, mode)?,
+                None => guest_path(&root, &bind.source)?,
+            };
+            let target = match bind.target_mode {
+                Some(mode) => directory(&root, &bind.target, mode)?,
+                None => guest_path(&root, &bind.target)?,
+            };
+            mounts.bind(&source, &target, bind.readonly, false)?;
+            if bind.verify_same_dir {
+                same_directory(&source, &target)?;
+            }
         }
-        for target in &profile.media_views {
-            let target = directory(&root, target, 0o755)?;
-            mounts.bind(&media, &target, false, false)?;
-            same_directory(&media, &target)?;
+        for link in &mount_plan.symlinks {
+            let link_path = root.join(&link.link_path);
+            if !link.if_absent || link_path.symlink_metadata().is_err() {
+                symlink(&link.target, &link_path)?;
+            }
         }
-        mounts.bind(
-            &media,
-            &guest_path(&root, "mnt/pass_through/0/emulated")?,
-            false,
-            false,
-        )?;
-        symlink("../emulated/0", root.join("mnt/user/0/self/primary"))?;
-        symlink("emulated/0", root.join("mnt/user/0/primary"))?;
-        symlink("/mnt/user/0/self", root.join("storage/self"))?;
-        same_directory(
-            &media.join("0"),
-            &guest_path(&root, "storage/self/primary")?,
-        )?;
-        symlink("/storage/self/primary", root.join("mnt/sdcard"))?;
-        if root.join("sdcard").symlink_metadata().is_err() {
-            symlink("/storage/self/primary", root.join("sdcard"))?;
+        for check in &mount_plan.same_dir_checks {
+            same_directory(
+                &guest_path(&root, &check.left)?,
+                &guest_path(&root, &check.right)?,
+            )?;
         }
         let patch_dir = profile_dir.join("patches");
         if let Some(plan) = &policy {

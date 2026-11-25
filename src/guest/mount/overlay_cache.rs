@@ -299,6 +299,7 @@ mod tests {
             version: 1,
             id: id.into(),
             permissive: false,
+            audit: false,
             domains: BTreeSet::new(),
             input_hash: "hash".into(),
             inputs: Vec::new(),
@@ -318,6 +319,7 @@ mod tests {
             unsupported: Vec::new(),
             unsupported_source: BTreeMap::new(),
             retained_host: Vec::new(),
+            unmapped_constraint_attributes: BTreeSet::new(),
         }
     }
 
