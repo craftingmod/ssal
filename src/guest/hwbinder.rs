@@ -303,7 +303,7 @@ pub(super) fn verify(mounts: &mut Mounts, root: &Path, host_namespace: &Path) ->
         ssal::guest_policy::runtime::bind_file(mounts, root, &bin.join(name), &target)?;
     }
     let mut properties =
-        environment::start_property_service(mounts, root, bin, host_namespace, false)?;
+        environment::start_property_service(mounts, root, bin, host_namespace, false, false)?;
     let readiness = launcher::run(
         root,
         "/system/bin/sh",

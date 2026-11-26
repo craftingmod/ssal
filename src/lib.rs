@@ -22,6 +22,8 @@ pub mod lock_namespace_probe;
 #[cfg(unix)]
 pub mod platform;
 #[cfg(unix)]
+pub mod relay;
+#[cfg(unix)]
 pub use platform::mount as namespace_mounts;
 #[path = "guest/apex_registry.rs"]
 pub mod apex_registry;

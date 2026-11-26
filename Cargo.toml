@@ -17,6 +17,10 @@ path = "src/ssal.rs"
 name = "ssald"
 path = "src/ssald.rs"
 
+[[bin]]
+name = "ssal-relayd"
+path = "src/ssal_relayd.rs"
+
 [dependencies]
 libc = "0.2.191"
 regex = "1"

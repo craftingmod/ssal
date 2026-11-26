@@ -126,9 +126,16 @@ pub fn host_provider(expected_device: u64) -> Result<()> {
     loop {
         let output = Command::new("/system/bin/dumpsys")
             .args(["-t", "2", "battery"])
-            .output()?;
+            .output()
+            .map_err(|error| io::Error::other(format!("Host BatteryService dumpsys: {error}")))?;
         if !output.status.success() {
-            return Err("Host BatteryService dump failed".into());
+            let stderr = String::from_utf8_lossy(&output.stderr[..output.stderr.len().min(512)]);
+            return Err(format!(
+                "Host BatteryService dump failed ({}): stderr={:?}",
+                output.status,
+                stderr.trim()
+            )
+            .into());
         }
         let mut sample = Sample::from_host_dump(std::str::from_utf8(&output.stdout)?)?;
         sample.current = battery_sysfs("current_now");

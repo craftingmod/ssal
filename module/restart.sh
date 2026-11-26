@@ -21,6 +21,16 @@ elif [ -n "$pid" ]; then
     exit 1
 fi
 "$MODDIR/bin/ssald" >> "$ROOT/logs/daemon.log" 2>&1 &
+if pidof ssal-relayd >/dev/null 2>&1; then
+    "$MODDIR/bin/ssal" relay stop-for-restart >/dev/null 2>&1 || true
+    i=0
+    while [ "$i" -lt 30 ] && pidof ssal-relayd >/dev/null 2>&1; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    if pidof ssal-relayd >/dev/null 2>&1; then killall ssal-relayd 2>/dev/null || true; fi
+fi
+"$MODDIR/bin/ssal-relayd" >> "$ROOT/logs/relayd.log" 2>&1 &
 i=0
 while [ "$i" -lt 50 ]; do
     if "$MODDIR/bin/ssal" status >/dev/null 2>&1; then exit 0; fi

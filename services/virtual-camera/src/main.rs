@@ -106,8 +106,7 @@ fn to_aidl_mq_descriptor<T>(desc: &FmqDescriptor) -> std::io::Result<MQDescripto
 fn map_host_status(status: u8) -> CamStatus {
     match status {
         STATUS_IN_USE => CamStatus::CAMERA_IN_USE,
-        STATUS_DISABLED => CamStatus::CAMERA_DISABLED,
-        STATUS_DISCONNECTED => CamStatus::CAMERA_DISCONNECTED,
+        STATUS_DISABLED | STATUS_DISCONNECTED => CamStatus::CAMERA_DISCONNECTED,
         _ => CamStatus::INTERNAL_ERROR,
     }
 }
@@ -636,13 +635,24 @@ impl ICameraDevice for CameraDevice {
         &self,
         callback: &Strong<dyn ICameraDeviceCallback>,
     ) -> BinderResult<Strong<dyn ICameraDeviceSession>> {
-        match self.host.open(self.camera_id) {
-            Ok(STATUS_OK) => {}
-            Ok(status) => return Err(cam_err(map_host_status(status))),
-            Err(_) => return Err(cam_err(CamStatus::CAMERA_DISCONNECTED)),
+        let id = self.camera_id;
+        eprintln!("camera {id}: open requested");
+        match self.host.open(id) {
+            Ok(status) => {
+                eprintln!("camera {id}: relay MSG_OPEN status={status}");
+                if status != STATUS_OK {
+                    return Err(cam_err(map_host_status(status)));
+                }
+            }
+            Err(error) => {
+                eprintln!("camera {id}: relay MSG_OPEN failed: {error}");
+                return Err(cam_err(CamStatus::CAMERA_DISCONNECTED));
+            }
         }
-        CameraDeviceSession::new(self.camera_id, Arc::clone(&self.host), callback.clone())
-            .map_err(|_| cam_err(CamStatus::INTERNAL_ERROR))
+        CameraDeviceSession::new(id, Arc::clone(&self.host), callback.clone()).map_err(|error| {
+            eprintln!("camera {id}: session creation failed: {error}");
+            cam_err(CamStatus::INTERNAL_ERROR)
+        })
     }
 
     fn r#openInjectionSession(
@@ -696,10 +706,6 @@ impl ICameraProvider for CameraProvider {
             "device@1.1/internal/0".to_string(),
             "device@1.1/internal/1".to_string(),
         ])
-    }
-
-    fn r#isSetTorchModeSupported(&self) -> BinderResult<bool> {
-        Ok(false)
     }
 
     fn r#getCameraDeviceInterface(

@@ -33,6 +33,7 @@ fn main() {
                 }
                 return Ok(());
             }
+            cli::Action::Relay(relay_args) => run_relay_command(&relay_args)?,
             cli::Action::Request(request, path) => {
                 let file = path
                     .map(|path| {
@@ -69,6 +70,46 @@ fn main() {
         std::process::exit(1);
     }
 }
+#[cfg(unix)]
+fn run_relay_command(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
+    use std::path::Path;
+    let root = Path::new(ssal::unix::ROOT);
+    match args.first().map(String::as_str) {
+        Some("status") if args.len() == 1 => {
+            let status = ssal::relay::daemon::query_status(root);
+            Ok(serde_json::to_string(&status)?)
+        }
+        Some("list") if args.len() == 1 => {
+            let apps = ssal::relay::allowlist::load_allowlist(root);
+            Ok(serde_json::to_string(&apps)?)
+        }
+        Some("list-installed") if args.len() == 1 => {
+            let apps = ssal::relay::allowlist::list_installed_packages()?;
+            Ok(serde_json::to_string(&apps)?)
+        }
+        Some("allow") if args.len() == 2 => {
+            let app = ssal::relay::allowlist::allow_package(root, &args[1])?;
+            Ok(serde_json::to_string(&app)?)
+        }
+        Some("revoke") if args.len() == 2 => {
+            let removed = ssal::relay::allowlist::revoke_package(root, &args[1])?;
+            Ok(serde_json::json!({
+                "package_name": args[1],
+                "removed": removed
+            })
+            .to_string())
+        }
+        Some("stop-for-restart") if args.len() == 1 => {
+            let msg = ssal::relay::daemon::stop_daemon(root)?;
+            Ok(msg)
+        }
+        _ => Err(
+            "Usage: ssal relay <status|list|list-installed|allow PKG|revoke PKG|stop-for-restart>"
+                .into(),
+        ),
+    }
+}
+
 #[cfg(not(unix))]
 fn main() {
     eprintln!("ssal: requires Android/Linux");

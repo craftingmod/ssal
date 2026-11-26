@@ -9,7 +9,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const SOCK_PATH: &str = "/run/ssal/camera.sock";
 const MAX_PACKET_LEN: usize = 64 * 1024;
 
 pub const MSG_HELLO: u8 = 0x01;
@@ -106,7 +105,8 @@ impl HostClient {
             }
         }
 
-        let stream = UnixStream::connect(SOCK_PATH)?;
+        let mut stream = connect_stdin_socket()?;
+        write_packet(&mut stream, MSG_HELLO, &[])?;
         let (msg_type, payload, fd) = recv_packet_with_fd(stream.as_raw_fd())?;
         if msg_type != MSG_HELLO || payload.len() < 18 {
             return Err(io::Error::new(
@@ -375,7 +375,12 @@ fn recv_packet_with_fd(sock_fd: RawFd) -> io::Result<(u8, Vec<u8>, Option<OwnedF
     if (n as usize) < hdr.len() {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
-            "short MSG_HELLO header",
+            format!(
+                "short MSG_HELLO header: bytes_read={n} bytes_expected={} control_len={} msg_flags={:#x}",
+                hdr.len(),
+                msg.msg_controllen,
+                msg.msg_flags
+            ),
         ));
     }
     let mut received_fd: Option<OwnedFd> = None;
@@ -396,6 +401,13 @@ fn recv_packet_with_fd(sock_fd: RawFd) -> io::Result<(u8, Vec<u8>, Option<OwnedF
             cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
         }
     }
+    eprintln!(
+        "ssal-virtual-camera: hello_recv_from_relay fd_present={} control_truncated={} control_len={} msg_flags={:#x}",
+        received_fd.is_some(),
+        msg.msg_flags & libc::MSG_CTRUNC != 0,
+        msg.msg_controllen,
+        msg.msg_flags
+    );
 
     let len = u32::from_le_bytes(hdr[0..4].try_into().unwrap()) as usize;
     if len > MAX_PACKET_LEN {
@@ -432,4 +444,22 @@ fn recv_packet_with_fd(sock_fd: RawFd) -> io::Result<(u8, Vec<u8>, Option<OwnedF
         }
     }
     Ok((hdr[4], payload, received_fd))
+}
+
+fn connect_stdin_socket() -> io::Result<UnixStream> {
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(0, &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (stat.st_mode & libc::S_IFMT) != libc::S_IFSOCK {
+        return Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "camera relay socket missing on stdin",
+        ));
+    }
+    let dup_fd = unsafe { libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 3) };
+    if dup_fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { UnixStream::from_raw_fd(dup_fd) })
 }

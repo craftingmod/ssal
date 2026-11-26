@@ -29,6 +29,7 @@ const entries: { name: string; path: string; mode: number }[] = [
   ...[
     "ssal",
     "ssald",
+    "ssal-relayd",
     "ssal-sepolicy",
     "ssal-selinux-identity",
     "ssal-enforcing-binder",

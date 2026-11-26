@@ -80,7 +80,15 @@ impl PolicyCommand {
     fn owned(&self, prefix: &str) -> bool {
         let guest = |i: usize| self.args[i].starts_with(prefix);
         match self.cmd {
-            1 => guest(0) || (self.subcmd == 1 && self.args[0] == "logd" && guest(1)),
+            1 => {
+                guest(0)
+                    || (self.subcmd == 1
+                        && guest(1)
+                        && (self.args[0] == "logd"
+                            || (self.args[0] == "ksu"
+                                && self.args[2] == "process"
+                                && self.args[3] == "dyntransition")))
+            }
             2 => guest(0),
             4 => guest(0) && guest(1),
             5 => {
@@ -470,5 +478,26 @@ mod tests {
                 .to_vec(),
         };
         assert!(!host_to_host.owned("ssal_p0001_"));
+    }
+
+    #[test]
+    fn allow_owned_permits_host_ksu_dyntransition_to_guest_only() {
+        let allowed = PolicyCommand {
+            cmd: 1,
+            subcmd: 1,
+            args: ["ksu", "ssal_p0002_ssal_camera_ring", "process", "dyntransition"]
+                .map(String::from)
+                .to_vec(),
+        };
+        assert!(allowed.owned("ssal_p0002_"));
+
+        let host_target = PolicyCommand {
+            cmd: 1,
+            subcmd: 1,
+            args: ["ksu", "vendor_file", "process", "dyntransition"]
+                .map(String::from)
+                .to_vec(),
+        };
+        assert!(!host_target.owned("ssal_p0002_"));
     }
 }

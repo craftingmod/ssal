@@ -3,6 +3,22 @@ use super::{native, BTreeMap, Plan};
 
 pub(super) const SYSTEM_SUSPEND_DOMAIN: &str = "system_suspend";
 
+fn declare_private_type(
+    plan: &mut Plan,
+    native_rules: &mut BTreeMap<String, Vec<native::PolicyCommand>>,
+    original: &str,
+) -> std::io::Result<String> {
+    let owned = format!("ssal_{}_owned", plan.id);
+    let name = format!("ssal_{}_{original}", plan.id);
+    if plan.attributes.contains_key(original) || plan.types.insert(original.into(), name.clone()).is_some() {
+        return Err(std::io::Error::other(format!("Guest HAL policy name collision: {original}")));
+    }
+    let declaration = format!("type {name} {owned}");
+    native::record(native_rules, declaration.clone(), 4, 0, &[&name, &owned]);
+    plan.declarations.push(declaration);
+    Ok(name)
+}
+
 // Add private Guest HAL domains after GSI policy expansion so they inherit no Host HAL attributes.
 fn add_private_hal_rules(
     plan: &mut Plan,
@@ -28,23 +44,8 @@ fn add_private_hal_rules(
         .iter()
         .filter_map(|name| plan.types.get(*name).cloned())
         .collect();
-    let owned = format!("ssal_{}_owned", plan.id);
-    let mut declare = |original: &str| -> std::io::Result<String> {
-        let name = format!("ssal_{}_{original}", plan.id);
-        if plan.attributes.contains_key(original)
-            || plan.types.insert(original.into(), name.clone()).is_some()
-        {
-            return Err(std::io::Error::other(format!(
-                "Guest HAL policy name collision: {original}"
-            )));
-        }
-        let declaration = format!("type {name} {owned}");
-        native::record(native_rules, declaration.clone(), 4, 0, &[&name, &owned]);
-        plan.declarations.push(declaration);
-        Ok(name)
-    };
-    let domain = declare(domain_name)?;
-    let exec = declare(exec_name)?;
+    let domain = declare_private_type(plan, native_rules, domain_name)?;
+    let exec = declare_private_type(plan, native_rules, exec_name)?;
     plan.domains.insert(domain.clone());
     let mut rules: Vec<(String, String, &'static str, &'static [&'static str])> = vec![
         (exec.clone(), "labeledfs".into(), "filesystem", &["associate"]),
@@ -90,7 +91,7 @@ fn add_private_hal_rules(
         ),
         (domain.clone(), "labeledfs".into(), "filesystem", &["getattr"]),
         (domain.clone(), "ksu".into(), "fd", &["use"]),
-        (domain.clone(), "ksu".into(), "fifo_file", &["read", "write", "getattr"]),
+        (domain.clone(), "ksu".into(), "fifo_file", &["write"]),
         (
             domain.clone(),
             "null_device".into(),
@@ -456,13 +457,31 @@ pub(super) fn add_camera_rules(
         &["cameraserver"],
     )?;
     if let Some(domain) = plan.types.get("ssal_camera").cloned() {
+        let ring = declare_private_type(plan, native_rules, "ssal_camera_ring")?;
+        plan.domains.insert(ring.clone());
+        for (source, target, class, permissions) in [
+            ("ksu", ring.as_str(), "process", &["dyntransition"][..]),
+            (&ring, "ksu", "process", &["sigchld"][..]),
+            (&ring, "ksu", "fd", &["use"][..]),
+            (&ring, "ksu", "unix_stream_socket", &["write"][..]),
+            (&ring, "proc", "dir", &["search"][..]),
+            (&ring, "proc", "lnk_file", &["read"][..]),
+            (&ring, &ring, "dir", &["search"][..]),
+            (&ring, &ring, "lnk_file", &["read"][..]),
+            (&ring, "tmpfs", "file", &["open", "read"][..]),
+            (&domain, &ring, "fd", &["use"][..]),
+        ] {
+            let rule = format!("allow {source} {target} {class} {{ {} }}", permissions.join(" "));
+            for permission in permissions {
+                native::record(native_rules, rule.clone(), 1, 1, &[source, target, class, permission]);
+            }
+            plan.rules.insert(rule);
+        }
         let mut extra: Vec<(String, &'static str, &'static [&'static str])> = vec![
-            ("ksu".into(), "unix_stream_socket", &["read", "write", "shutdown"]),
-            ("ksu".into(), "fd", &["use"]),
+            ("ksu".into(), "unix_stream_socket", &["getattr", "read", "write", "shutdown"]),
             ("tmpfs".into(), "file", &["read", "write", "map", "getattr"]),
         ];
         for (target, class, perms) in [
-            ("system_file", "sock_file", &["write", "getattr"][..]),
             ("cameraserver", "fd", &["use"][..]),
             ("appdomain", "fd", &["use"][..]),
             ("appdomain_tmpfs", "file", &["read", "map", "getattr"][..]),

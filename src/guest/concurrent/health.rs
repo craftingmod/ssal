@@ -38,8 +38,8 @@ pub(in crate::guest) fn start(
     let context = plan.context(SERVICE.domain, true)?;
     crate::diagnostics::selinux::require_guest_domain_mode(&plan, &context)?;
     let source = std::env::var("SSAL_GUEST_HEALTH_SOURCE").unwrap_or_else(|_| "host".into());
-    let input = match source.as_str() {
-        "diagnostic" => Stdio::null(),
+    let (input, provider) = match source.as_str() {
+        "diagnostic" => (Stdio::null(), None),
         "host" => {
             let host = fs::metadata("/dev/binder")?;
             if !host.file_type().is_char_device() || host.rdev() == guest_binder {
@@ -70,8 +70,7 @@ pub(in crate::guest) fn start(
             }
             let mut child = command.spawn()?;
             let input = Stdio::from(child.stdout.take().unwrap());
-            services.push(Service::from_child(child, log));
-            input
+            (input, Some(Service::from_child(child, log)))
         }
         _ => {
             return Err(io::Error::other(
@@ -89,11 +88,31 @@ pub(in crate::guest) fn start(
         &[],
         input,
     )?;
-    service.wait_text(&format!("guest_binder_registered={HAL}"))?;
+    if let Err(error) = service.wait_text(&format!("guest_binder_registered={HAL}")) {
+        let Some(provider) = &provider else {
+            return Err(error);
+        };
+        let status = match provider.exit_status() {
+            Ok(Some((libc::CLD_EXITED, code))) => format!("exit code {code}"),
+            Ok(Some((libc::CLD_KILLED | libc::CLD_DUMPED, signal))) => format!("signal {signal}"),
+            Ok(Some((code, status))) => format!("waitid code {code}, status {status}"),
+            Ok(None) => "no exit status yet".to_owned(),
+            Err(error) => format!("exit status unavailable: {error}"),
+        };
+        let stderr = match fs::read_to_string(&provider.log) {
+            Ok(text) => format!("{:?}", text.trim()),
+            Err(error) => format!("unavailable: {error}"),
+        };
+        return Err(io::Error::other(format!(
+            "{error} (host-provider: pid={} {status}, stderr={stderr})",
+            provider.pid()
+        )));
+    }
     println!(
         "GUEST_HEALTH_READY=PASS pid={} sid={context} source={source}",
         service.pid()
     );
+    services.extend(provider);
     services.push(service);
     Ok(())
 }

@@ -15,17 +15,17 @@ pub const TYPE_RATIONAL: u8 = 5;
 // Camera metadata section start tags (AOSP camera_metadata_tags.h)
 const ANDROID_COLOR_CORRECTION: u32 = 0 << 16;
 const ANDROID_CONTROL: u32 = 1 << 16;
-const ANDROID_FLASH: u32 = 5 << 16;
-const ANDROID_FLASH_INFO: u32 = 6 << 16;
-const ANDROID_JPEG: u32 = 8 << 16;
-const ANDROID_LENS: u32 = 9 << 16;
-const ANDROID_LENS_INFO: u32 = 10 << 16;
+const ANDROID_FLASH: u32 = 4 << 16;
+const ANDROID_FLASH_INFO: u32 = 5 << 16;
+const ANDROID_JPEG: u32 = 7 << 16;
+const ANDROID_LENS: u32 = 8 << 16;
+const ANDROID_LENS_INFO: u32 = 9 << 16;
 const ANDROID_REQUEST: u32 = 12 << 16;
 const ANDROID_SCALER: u32 = 13 << 16;
 const ANDROID_SENSOR: u32 = 14 << 16;
 const ANDROID_SENSOR_INFO: u32 = 15 << 16;
 const ANDROID_STATISTICS_INFO: u32 = 18 << 16;
-const ANDROID_INFO: u32 = 22 << 16;
+const ANDROID_INFO: u32 = 21 << 16;
 const ANDROID_SYNC: u32 = 23 << 16;
 
 // Tags
@@ -57,47 +57,47 @@ pub const TAG_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES: u32 = ANDROID_CONTROL
 pub const TAG_CONTROL_AWB_AVAILABLE_MODES: u32 = ANDROID_CONTROL + 27;
 pub const TAG_CONTROL_AE_STATE: u32 = ANDROID_CONTROL + 31;
 pub const TAG_CONTROL_AF_STATE: u32 = ANDROID_CONTROL + 32;
-pub const TAG_CONTROL_AWB_STATE: u32 = ANDROID_CONTROL + 33;
-pub const TAG_CONTROL_AVAILABLE_MODES: u32 = ANDROID_CONTROL + 39;
-pub const TAG_CONTROL_ZOOM_RATIO: u32 = ANDROID_CONTROL + 50;
-pub const TAG_CONTROL_ZOOM_RATIO_RANGE: u32 = ANDROID_CONTROL + 51;
+pub const TAG_CONTROL_AWB_STATE: u32 = ANDROID_CONTROL + 34;
+pub const TAG_CONTROL_AVAILABLE_MODES: u32 = ANDROID_CONTROL + 38;
+pub const TAG_CONTROL_ZOOM_RATIO: u32 = ANDROID_CONTROL + 47;
+pub const TAG_CONTROL_ZOOM_RATIO_RANGE: u32 = ANDROID_CONTROL + 46;
 
 pub const TAG_FLASH_MODE: u32 = ANDROID_FLASH + 2;
-pub const TAG_FLASH_STATE: u32 = ANDROID_FLASH + 4;
+pub const TAG_FLASH_STATE: u32 = ANDROID_FLASH + 5;
 pub const TAG_FLASH_INFO_AVAILABLE: u32 = ANDROID_FLASH_INFO;
 
-pub const TAG_JPEG_ORIENTATION: u32 = ANDROID_JPEG + 2;
-pub const TAG_JPEG_QUALITY: u32 = ANDROID_JPEG + 3;
-pub const TAG_JPEG_THUMBNAIL_QUALITY: u32 = ANDROID_JPEG + 4;
-pub const TAG_JPEG_THUMBNAIL_SIZE: u32 = ANDROID_JPEG + 5;
-pub const TAG_JPEG_AVAILABLE_THUMBNAIL_SIZES: u32 = ANDROID_JPEG + 6;
-pub const TAG_JPEG_MAX_SIZE: u32 = ANDROID_JPEG + 7;
+pub const TAG_JPEG_ORIENTATION: u32 = ANDROID_JPEG + 3;
+pub const TAG_JPEG_QUALITY: u32 = ANDROID_JPEG + 4;
+pub const TAG_JPEG_THUMBNAIL_QUALITY: u32 = ANDROID_JPEG + 5;
+pub const TAG_JPEG_THUMBNAIL_SIZE: u32 = ANDROID_JPEG + 6;
+pub const TAG_JPEG_AVAILABLE_THUMBNAIL_SIZES: u32 = ANDROID_JPEG + 7;
+pub const TAG_JPEG_MAX_SIZE: u32 = ANDROID_JPEG + 8;
 
-pub const TAG_LENS_FOCAL_LENGTH: u32 = ANDROID_LENS + 3;
-pub const TAG_LENS_STATE: u32 = ANDROID_LENS + 7;
-pub const TAG_LENS_FACING: u32 = ANDROID_LENS_INFO + 4;
+pub const TAG_LENS_FOCAL_LENGTH: u32 = ANDROID_LENS + 2;
+pub const TAG_LENS_STATE: u32 = ANDROID_LENS + 9;
+pub const TAG_LENS_FACING: u32 = ANDROID_LENS + 5;
 pub const TAG_LENS_INFO_AVAILABLE_FOCAL_LENGTHS: u32 = ANDROID_LENS_INFO + 2;
 
-pub const TAG_REQUEST_MAX_NUM_OUTPUT_STREAMS: u32 = ANDROID_REQUEST + 3;
-pub const TAG_REQUEST_PIPELINE_DEPTH: u32 = ANDROID_REQUEST + 5;
-pub const TAG_REQUEST_PIPELINE_MAX_DEPTH: u32 = ANDROID_REQUEST + 6;
-pub const TAG_REQUEST_PARTIAL_RESULT_COUNT: u32 = ANDROID_REQUEST + 7;
-pub const TAG_REQUEST_AVAILABLE_CAPABILITIES: u32 = ANDROID_REQUEST + 8;
-pub const TAG_REQUEST_AVAILABLE_REQUEST_KEYS: u32 = ANDROID_REQUEST + 9;
-pub const TAG_REQUEST_AVAILABLE_RESULT_KEYS: u32 = ANDROID_REQUEST + 10;
-pub const TAG_REQUEST_AVAILABLE_CHARACTERISTICS_KEYS: u32 = ANDROID_REQUEST + 11;
+pub const TAG_REQUEST_MAX_NUM_OUTPUT_STREAMS: u32 = ANDROID_REQUEST + 6;
+pub const TAG_REQUEST_PIPELINE_DEPTH: u32 = ANDROID_REQUEST + 9;
+pub const TAG_REQUEST_PIPELINE_MAX_DEPTH: u32 = ANDROID_REQUEST + 10;
+pub const TAG_REQUEST_PARTIAL_RESULT_COUNT: u32 = ANDROID_REQUEST + 11;
+pub const TAG_REQUEST_AVAILABLE_CAPABILITIES: u32 = ANDROID_REQUEST + 12;
+pub const TAG_REQUEST_AVAILABLE_REQUEST_KEYS: u32 = ANDROID_REQUEST + 13;
+pub const TAG_REQUEST_AVAILABLE_RESULT_KEYS: u32 = ANDROID_REQUEST + 14;
+pub const TAG_REQUEST_AVAILABLE_CHARACTERISTICS_KEYS: u32 = ANDROID_REQUEST + 15;
 
-pub const TAG_SCALER_AVAILABLE_MAX_DIGITAL_ZOOM: u32 = ANDROID_SCALER + 3;
+pub const TAG_SCALER_AVAILABLE_MAX_DIGITAL_ZOOM: u32 = ANDROID_SCALER + 4;
 pub const TAG_SCALER_AVAILABLE_STREAM_CONFIGURATIONS: u32 = ANDROID_SCALER + 10;
 pub const TAG_SCALER_AVAILABLE_MIN_FRAME_DURATIONS: u32 = ANDROID_SCALER + 11;
 pub const TAG_SCALER_AVAILABLE_STALL_DURATIONS: u32 = ANDROID_SCALER + 12;
 pub const TAG_SCALER_CROPPING_TYPE: u32 = ANDROID_SCALER + 13;
 
+pub const TAG_SENSOR_ORIENTATION: u32 = ANDROID_SENSOR + 14;
 pub const TAG_SENSOR_TIMESTAMP: u32 = ANDROID_SENSOR + 16;
 pub const TAG_SENSOR_INFO_ACTIVE_ARRAY_SIZE: u32 = ANDROID_SENSOR_INFO;
-pub const TAG_SENSOR_INFO_ORIENTATION: u32 = ANDROID_SENSOR_INFO + 2;
-pub const TAG_SENSOR_INFO_PIXEL_ARRAY_SIZE: u32 = ANDROID_SENSOR_INFO + 3;
-pub const TAG_SENSOR_INFO_PHYSICAL_SIZE: u32 = ANDROID_SENSOR_INFO + 4;
+pub const TAG_SENSOR_INFO_PIXEL_ARRAY_SIZE: u32 = ANDROID_SENSOR_INFO + 6;
+pub const TAG_SENSOR_INFO_PHYSICAL_SIZE: u32 = ANDROID_SENSOR_INFO + 5;
 pub const TAG_SENSOR_INFO_TIMESTAMP_SOURCE: u32 = ANDROID_SENSOR_INFO + 8;
 
 pub const TAG_STATISTICS_INFO_MAX_FACE_COUNT: u32 = ANDROID_STATISTICS_INFO + 2;
@@ -233,7 +233,7 @@ pub fn build_static_characteristics(facing_front: bool, orientation: i32) -> Vec
 
     // LENS_FACING: FRONT = 0, BACK = 1
     b.add_u8(TAG_LENS_FACING, &[if facing_front { 0 } else { 1 }]);
-    b.add_i32(TAG_SENSOR_INFO_ORIENTATION, &[orientation]);
+    b.add_i32(TAG_SENSOR_ORIENTATION, &[orientation]);
     // LIMITED = 0
     b.add_u8(TAG_INFO_SUPPORTED_HARDWARE_LEVEL, &[0]);
 
@@ -398,7 +398,7 @@ pub fn build_static_characteristics(facing_front: bool, orientation: i32) -> Vec
         TAG_SCALER_AVAILABLE_STREAM_CONFIGURATIONS as i32,
         TAG_SCALER_CROPPING_TYPE as i32,
         TAG_SENSOR_INFO_ACTIVE_ARRAY_SIZE as i32,
-        TAG_SENSOR_INFO_ORIENTATION as i32,
+        TAG_SENSOR_ORIENTATION as i32,
         TAG_SENSOR_INFO_PHYSICAL_SIZE as i32,
         TAG_SENSOR_INFO_PIXEL_ARRAY_SIZE as i32,
         TAG_SENSOR_INFO_TIMESTAMP_SOURCE as i32,
@@ -514,6 +514,29 @@ mod tests {
                 assert!(prev < tag, "tags not strictly sorted: {prev:#x} >= {tag:#x}");
             }
             prev_tag = Some(tag);
+        }
+    }
+
+    #[test]
+    fn static_characteristics_encode_camera_framework_tags() {
+        for (front, facing) in [(true, 0), (false, 1)] {
+            let bytes = build_static_characteristics(front, 90);
+            let entries_offset = read_u32(&bytes, 20) as usize;
+            let data_offset = read_u32(&bytes, 32) as usize;
+            let entries = &bytes[entries_offset..data_offset];
+            for (tag, values) in [
+                (0x10026, &[0, 1][..]), // CONTROL_AVAILABLE_MODES
+                (0x80005, &[facing][..]), // LENS_FACING
+                (0xc000c, &[0][..]), // REQUEST_AVAILABLE_CAPABILITIES: BACKWARD_COMPATIBLE
+            ] {
+                let entry = entries
+                    .chunks_exact(ENTRY_SIZE)
+                    .find(|entry| read_u32(entry, 0) == tag)
+                    .unwrap_or_else(|| panic!("missing AOSP metadata tag {tag:#x}"));
+                assert_eq!(read_u32(entry, 4) as usize, values.len());
+                assert_eq!(entry[12], 0); // TYPE_BYTE
+                assert_eq!(&entry[8..8 + values.len()], values);
+            }
         }
     }
 

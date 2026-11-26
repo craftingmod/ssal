@@ -18,7 +18,7 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$android_linker"
 if [[ "$build_target" == clean ]]; then
     cargo clean --release --target aarch64-linux-android
     cargo clean --release --manifest-path services/Cargo.toml --target aarch64-linux-android
-    rm -f out/bin/ssal out/bin/ssald out/bin/ssal-sepolicy out/bin/ssal-selinux-identity \
+    rm -f out/bin/ssal out/bin/ssald out/bin/ssal-relayd out/bin/ssal-sepolicy out/bin/ssal-selinux-identity \
         out/bin/ssal-guest-domain-poc out/bin/ssal-binder-access out/bin/ssal-enforcing-binder \
         out/bin/ssal-property-service out/bin/ssal-lmkd out/bin/ssal-art-exec-proc \
         out/bin/ssal-ashmem-probe out/bin/ssal-selinux-startup-probe out/bin/ssal-system-server-stall \
@@ -41,6 +41,7 @@ if [[ "$build_target" == all || "$build_target" == src ]]; then
     cargo build --locked --release --target aarch64-linux-android
     install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal" out/bin/ssal
     install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssald" out/bin/ssald
+    install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal-relayd" out/bin/ssal-relayd
     install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal-sepolicy" out/bin/ssal-sepolicy
     install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal-selinux-identity" out/bin/ssal-selinux-identity
     install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal-guest-domain-poc" out/bin/ssal-guest-domain-poc

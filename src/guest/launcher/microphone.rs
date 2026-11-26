@@ -65,7 +65,7 @@ pub(super) struct Relay {
 }
 
 impl Relay {
-    pub(super) fn start(root: &Path, hal_pid: u32, app: AllowedApp) -> io::Result<Self> {
+    pub(super) fn start(root: &Path, hal_pid: u32, app: Option<AllowedApp>) -> io::Result<Self> {
         let path = root.join("run/ssal/mic.sock");
         let (stop, wake) = UnixStream::pair()?;
         wake.set_nonblocking(true)?;
@@ -78,7 +78,7 @@ impl Relay {
         relay.thread = Some(
             thread::Builder::new()
                 .name("ssal-microphone".into())
-                .spawn(move || serve(listener, wake, hal_pid, &app))?,
+                .spawn(move || serve(listener, wake, hal_pid, app.as_ref()))?,
         );
         fs::set_permissions(&relay.path, fs::Permissions::from_mode(0o600))?;
         // The Guest HAL runs as audioserver. The accepted connection is also checked by PID.
@@ -106,7 +106,7 @@ impl Drop for Relay {
     }
 }
 
-fn serve(listener: UnixListener, stop: UnixStream, hal_pid: u32, app: &AllowedApp) {
+fn serve(listener: UnixListener, stop: UnixStream, hal_pid: u32, app: Option<&AllowedApp>) {
     let mut fds = [
         libc::pollfd {
             fd: listener.as_raw_fd(),
@@ -160,15 +160,33 @@ fn credentials(socket: &UnixStream) -> io::Result<libc::ucred> {
     Ok(creds)
 }
 
-fn forward(guest: &mut UnixStream, stop: &UnixStream, app: &AllowedApp) -> io::Result<()> {
-    let path = Path::new(&app.socket_path).with_file_name("ssal-mic.sock");
-    let mut host = UnixStream::connect(path)?;
-    if credentials(&host)?.uid != app.uid {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Host microphone UID mismatch",
-        ));
-    }
+fn forward(guest: &mut UnixStream, stop: &UnixStream, app: Option<&AllowedApp>) -> io::Result<()> {
+    let relay_sock = ssal::relay::mic_socket_path(Path::new(ssal::unix::ROOT));
+    let mut host = match UnixStream::connect(&relay_sock) {
+        Ok(stream) => {
+            if credentials(&stream)?.uid != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Microphone relay daemon UID mismatch",
+                ));
+            }
+            stream
+        }
+        Err(relay_err) => {
+            let Some(app) = app else {
+                return Err(relay_err);
+            };
+            let path = Path::new(&app.socket_path).with_file_name("ssal-mic.sock");
+            let stream = UnixStream::connect(path)?;
+            if credentials(&stream)?.uid != app.uid {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Host microphone UID mismatch",
+                ));
+            }
+            stream
+        }
+    };
     for socket in [&*guest, &host] {
         socket.set_read_timeout(Some(TIMEOUT))?;
         socket.set_write_timeout(Some(TIMEOUT))?;

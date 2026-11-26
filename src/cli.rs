@@ -39,6 +39,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "Manage registration of the installed Host SsalSurface APK",
     ),
     (
+        "relay",
+        "status|list|list-installed|allow PKG|revoke PKG|stop-for-restart",
+        "Manage Host relay daemon and allowed Host packages",
+    ),
+    (
         "create",
         "IMAGE_NAME [PROFILE_NAME]",
         "Create a profile with independent userdata",
@@ -120,6 +125,7 @@ pub enum Action {
     Help(Option<String>),
     Version,
     Probe,
+    Relay(Vec<String>),
     Request(Request, Option<String>),
 }
 
@@ -215,6 +221,13 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
             Ok(Action::Help(Some(first.clone())))
         } else {
             Ok(Action::Probe)
+        };
+    }
+    if *command == "relay" {
+        return if matches!(args.get(1).map(String::as_str), Some("-h" | "--help")) {
+            Ok(Action::Help(Some(first.clone())))
+        } else {
+            Ok(Action::Relay(args[1..].to_vec()))
         };
     }
     let mut operands = Vec::new();
@@ -460,7 +473,7 @@ mod tests {
     fn existing_requests_and_internal_commands_are_preserved() {
         for (command, _, _) in COMMANDS
             .iter()
-            .filter(|c| !matches!(c.0, "probe" | "shell" | "exec"))
+            .filter(|c| !matches!(c.0, "probe" | "shell" | "exec" | "relay"))
         {
             let args = match *command {
                 "add" => vec![*command, "image", "/tmp/image.img"],

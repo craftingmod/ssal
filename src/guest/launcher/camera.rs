@@ -1,10 +1,9 @@
 use crate::daemon::surface::AllowedApp;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::thread::{self, JoinHandle};
 
 const MAX_PACKET_LEN: usize = 64 * 1024;
@@ -12,38 +11,22 @@ const MAX_PACKET_LEN: usize = 64 * 1024;
 pub(super) struct Relay {
     stop: UnixStream,
     thread: Option<JoinHandle<()>>,
-    path: PathBuf,
 }
 
 impl Relay {
-    pub(super) fn start(root: &Path, hal_pid: u32, app: AllowedApp) -> io::Result<Self> {
-        let path = root.join("run/ssal/camera.sock");
-        let _ = fs::remove_file(&path);
+    pub(super) fn start(root: &Path, guest: UnixStream, app: Option<AllowedApp>) -> io::Result<Self> {
+        let policy = ssal::guest_policy::runtime::load(root)?
+            .ok_or_else(|| io::Error::other("Guest camera relay SELinux policy missing"))?;
+        let context = policy.context("ssal_camera_ring", true)?;
+        crate::diagnostics::selinux::require_guest_domain_mode(&policy, &context)?;
         let (stop, wake) = UnixStream::pair()?;
         wake.set_nonblocking(true)?;
-        let listener = UnixListener::bind(&path)?;
-        let mut relay = Self {
-            stop,
-            thread: None,
-            path,
-        };
+        let mut relay = Self { stop, thread: None };
         relay.thread = Some(
             thread::Builder::new()
                 .name("ssal-camera".into())
-                .spawn(move || serve(listener, wake, hal_pid, &app))?,
+                .spawn(move || serve(guest, wake, app.as_ref(), &context))?,
         );
-        fs::set_permissions(&relay.path, fs::Permissions::from_mode(0o600))?;
-        // Guest virtual-camera runs as cameraserver (uid 1047).
-        if unsafe {
-            libc::chown(
-                std::ffi::CString::new(relay.path.as_os_str().as_encoded_bytes())?.as_ptr(),
-                1047,
-                !0,
-            )
-        } != 0
-        {
-            return Err(io::Error::last_os_error());
-        }
         Ok(relay)
     }
 }
@@ -54,14 +37,13 @@ impl Drop for Relay {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        let _ = fs::remove_file(&self.path);
     }
 }
 
-fn serve(listener: UnixListener, stop: UnixStream, hal_pid: u32, app: &AllowedApp) {
+fn serve(mut guest: UnixStream, stop: UnixStream, app: Option<&AllowedApp>, context: &str) {
     let mut fds = [
         libc::pollfd {
-            fd: listener.as_raw_fd(),
+            fd: guest.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         },
@@ -76,16 +58,20 @@ fn serve(listener: UnixListener, stop: UnixStream, hal_pid: u32, app: &AllowedAp
             if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            break;
+            return;
         }
         if fds[1].revents != 0 {
-            break;
+            return;
         }
-        let Ok((mut guest, _)) = listener.accept() else {
-            break;
-        };
-        if credentials(&guest).is_ok_and(|peer| peer.uid == 1047 && peer.pid as u32 == hal_pid) {
-            let _ = forward(&mut guest, &stop, app);
+        if fds[0].revents != 0 {
+            let mut hdr = [0u8; 5];
+            if guest.read_exact(&mut hdr).is_err() {
+                return;
+            }
+            if let Err(err) = forward(&mut guest, &stop, app, context) {
+                eprintln!("GUEST_CAMERA_RELAY error={err}");
+            }
+            return;
         }
     }
 }
@@ -112,19 +98,61 @@ fn credentials(socket: &UnixStream) -> io::Result<libc::ucred> {
     Ok(creds)
 }
 
-fn forward(guest: &mut UnixStream, stop: &UnixStream, app: &AllowedApp) -> io::Result<()> {
-    let path = Path::new(&app.socket_path).with_file_name("ssal-camera.sock");
-    let mut host = UnixStream::connect(path)?;
-    if credentials(&host)?.uid != app.uid {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Host camera UID mismatch",
-        ));
-    }
+fn forward(
+    guest: &mut UnixStream,
+    stop: &UnixStream,
+    app: Option<&AllowedApp>,
+    context: &str,
+) -> io::Result<()> {
+    let relay_sock = ssal::relay::camera_socket_path(Path::new(ssal::unix::ROOT));
+    let mut host = match UnixStream::connect(&relay_sock) {
+        Ok(stream) => {
+            if credentials(&stream)?.uid != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Camera relay daemon UID mismatch",
+                ));
+            }
+            stream
+        }
+        Err(relay_err) => {
+            let Some(app) = app else {
+                return Err(relay_err);
+            };
+            let path = Path::new(&app.socket_path).with_file_name("ssal-camera.sock");
+            let stream = UnixStream::connect(&path).inspect_err(|err| {
+                eprintln!(
+                    "GUEST_CAMERA_RELAY connect_to_host path={} error={err}",
+                    path.display()
+                );
+            })?;
+            if credentials(&stream)?.uid != app.uid {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Host camera UID mismatch",
+                ));
+            }
+            stream
+        }
+    };
 
     // Forward initial MSG_HELLO + memfd from Host FGS to Guest HAL.
-    let (hdr, payload, fd) = recv_packet_with_fd(host.as_raw_fd())?;
-    send_packet_with_fd(guest.as_raw_fd(), &hdr, &payload, fd.as_ref().map(|f| f.as_raw_fd()))?;
+    let (hdr, payload, fd) = recv_packet_with_fd(host.as_raw_fd()).inspect_err(|err| {
+        eprintln!("GUEST_CAMERA_RELAY hello_recv_from_host error={err}");
+    })?;
+    eprintln!(
+        "GUEST_CAMERA_RELAY hello_recv_from_host fd_present={}",
+        fd.is_some()
+    );
+    let fd =
+        fd.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Host HELLO missing memfd"))?;
+    validate_ring(hdr[4], &payload, fd.as_raw_fd())?;
+    send_ring_hello(guest.as_raw_fd(), &hdr, &payload, fd.as_raw_fd(), context)?;
+    drop(fd);
+    eprintln!(
+        "GUEST_CAMERA_RELAY hello_send_to_guest fd_present=true bytes_sent={} ring_context={context}",
+        hdr.len() + payload.len()
+    );
 
     let mut fds = [
         libc::pollfd {
@@ -168,6 +196,114 @@ fn forward(guest: &mut UnixStream, stop: &UnixStream, app: &AllowedApp) -> io::R
     Ok(())
 }
 
+fn validate_ring(message: u8, payload: &[u8], fd: RawFd) -> io::Result<()> {
+    if message != 1 || payload.len() < 18 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid Host camera HELLO",
+        ));
+    }
+    let slots = u64::from(u32::from_le_bytes(payload[..4].try_into().unwrap()));
+    let slot_size = u64::from(u32::from_le_bytes(payload[4..8].try_into().unwrap()));
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let path = fs::read_link(format!("/proc/self/fd/{fd}"))?;
+    if slots * slot_size == 0
+        || u64::try_from(stat.st_size).ok() != Some(slots * slot_size)
+        || path != Path::new("/memfd:ssal-camera-ring (deleted)")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid Host camera ring memfd",
+        ));
+    }
+    Ok(())
+}
+
+fn send_ring_hello(
+    guest_fd: RawFd,
+    hdr: &[u8; 5],
+    payload: &[u8],
+    ring_fd: RawFd,
+    context: &str,
+) -> io::Result<()> {
+    if guest_fd < 2 || ring_fd < 2 {
+        return Err(io::Error::other(
+            "camera relay descriptors overlap standard streams",
+        ));
+    }
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if pid == 0 {
+        // The child uses only raw syscalls until _exit because the launcher is multithreaded.
+        unsafe {
+            if libc::dup2(ring_fd, 0) < 0
+                || libc::dup2(guest_fd, 1) < 0
+                || libc::syscall(libc::SYS_close_range, 2u32, u32::MAX, 0u32) != 0
+            {
+                libc::_exit(1);
+            }
+            let attr = libc::open(
+                c"/proc/self/attr/current".as_ptr(),
+                libc::O_WRONLY | libc::O_CLOEXEC,
+            );
+            if attr < 0
+                || libc::write(attr, context.as_ptr().cast(), context.len())
+                    != context.len() as isize
+            {
+                libc::_exit(2);
+            }
+            libc::close(attr);
+            let read_only = libc::open(
+                c"/proc/self/fd/0".as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC,
+            );
+            if read_only < 0 {
+                libc::_exit(3);
+            }
+            // Reopening gives the file description the dedicated domain's SID.
+            if send_packet_with_fd(1, hdr, payload, read_only)
+                != (hdr.len() + payload.len()) as isize
+            {
+                libc::_exit(4);
+            }
+            libc::_exit(0);
+        }
+    }
+
+    let mut status = 0;
+    while unsafe { libc::waitpid(pid, &mut status, 0) } < 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+    if !libc::WIFEXITED(status) {
+        return Err(io::Error::other(format!(
+            "camera ring helper terminated: status={status:#x}"
+        )));
+    }
+    match libc::WEXITSTATUS(status) {
+        0 => Ok(()),
+        stage => {
+            let action = match stage {
+                1 => "isolate descriptors",
+                2 => "enter SELinux domain",
+                3 => "reopen ring read-only",
+                4 => "send HELLO with ring descriptor",
+                _ => "complete handshake",
+            };
+            Err(io::Error::other(format!(
+                "camera ring helper could not {action}"
+            )))
+        }
+    }
+}
+
 fn relay_one(src: &mut impl io::Read, dst: &mut impl io::Write) -> io::Result<bool> {
     let mut hdr = [0u8; 5];
     match src.read_exact(&mut hdr) {
@@ -200,14 +336,20 @@ fn recv_packet_with_fd(sock_fd: RawFd) -> io::Result<([u8; 5], Vec<u8>, Option<O
         iov_base: hdr.as_mut_ptr().cast(),
         iov_len: hdr.len(),
     };
-    let mut cmsg_buf = [0u8; 64];
+    let mut cmsg_buf = [0usize; 8];
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &mut iov;
     msg.msg_iovlen = 1;
     msg.msg_control = cmsg_buf.as_mut_ptr().cast();
-    msg.msg_controllen = cmsg_buf.len() as _;
+    msg.msg_controllen = std::mem::size_of_val(&cmsg_buf) as _;
 
-    let n = unsafe { libc::recvmsg(sock_fd, &mut msg, libc::MSG_WAITALL) };
+    let n = unsafe {
+        libc::recvmsg(
+            sock_fd,
+            &mut msg,
+            libc::MSG_WAITALL | libc::MSG_CMSG_CLOEXEC,
+        )
+    };
     if n < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -263,12 +405,7 @@ fn recv_packet_with_fd(sock_fd: RawFd) -> io::Result<([u8; 5], Vec<u8>, Option<O
     Ok((hdr, payload, received_fd))
 }
 
-fn send_packet_with_fd(
-    sock_fd: RawFd,
-    hdr: &[u8; 5],
-    payload: &[u8],
-    fd: Option<RawFd>,
-) -> io::Result<()> {
+fn send_packet_with_fd(sock_fd: RawFd, hdr: &[u8; 5], payload: &[u8], fd: RawFd) -> isize {
     let mut iov = [
         libc::iovec {
             iov_base: hdr.as_ptr() as *mut libc::c_void,
@@ -279,28 +416,68 @@ fn send_packet_with_fd(
             iov_len: payload.len(),
         },
     ];
-    let mut cmsg_buf = [0u8; 64];
+    let mut cmsg_buf = [0usize; 8];
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = iov.as_mut_ptr();
     msg.msg_iovlen = if payload.is_empty() { 1 } else { 2 };
-    if let Some(raw_fd) = fd {
-        msg.msg_control = cmsg_buf.as_mut_ptr().cast();
-        msg.msg_controllen = unsafe { libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) } as _;
-        unsafe {
-            let cmsg = libc::CMSG_FIRSTHDR(&msg);
-            (*cmsg).cmsg_level = libc::SOL_SOCKET;
-            (*cmsg).cmsg_type = libc::SCM_RIGHTS;
-            (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as _;
-            std::ptr::copy_nonoverlapping(
-                (&raw_fd as *const RawFd).cast::<u8>(),
-                libc::CMSG_DATA(cmsg),
-                std::mem::size_of::<RawFd>(),
-            );
+    msg.msg_control = cmsg_buf.as_mut_ptr().cast();
+    msg.msg_controllen = unsafe { libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) } as _;
+    unsafe {
+        let cmsg = libc::CMSG_FIRSTHDR(&msg);
+        (*cmsg).cmsg_level = libc::SOL_SOCKET;
+        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+        (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as _;
+        std::ptr::copy_nonoverlapping(
+            (&fd as *const RawFd).cast::<u8>(),
+            libc::CMSG_DATA(cmsg),
+            std::mem::size_of::<RawFd>(),
+        );
+        libc::sendmsg(sock_fd, &msg, libc::MSG_NOSIGNAL)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camera_hello_passes_a_read_only_view_of_the_advertised_ring() -> io::Result<()> {
+        use std::io::Write;
+
+        let fd = unsafe { libc::memfd_create(c"ssal-camera-ring".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
         }
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        assert_eq!(unsafe { libc::ftruncate(fd.as_raw_fd(), 4096) }, 0);
+        let mut hello = [0u8; 18];
+        hello[..4].copy_from_slice(&1u32.to_le_bytes());
+        hello[4..8].copy_from_slice(&4096u32.to_le_bytes());
+        validate_ring(1, &hello, fd.as_raw_fd())?;
+        hello[0] = 2;
+        assert!(validate_ring(1, &hello, fd.as_raw_fd()).is_err());
+        hello[0] = 1;
+
+        let read_only = fs::File::open(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
+        let (relay, guest) = UnixStream::pair()?;
+        let header = [18, 0, 0, 0, 1];
+        assert_eq!(
+            send_packet_with_fd(relay.as_raw_fd(), &header, &hello, read_only.as_raw_fd()),
+            23
+        );
+        let (received_header, received_hello, received_fd) =
+            recv_packet_with_fd(guest.as_raw_fd())?;
+        assert_eq!(
+            (received_header, received_hello.as_slice()),
+            (header, hello.as_slice())
+        );
+        let received_fd = received_fd.expect("SCM_RIGHTS should carry the ring");
+        let flags = unsafe { libc::fcntl(received_fd.as_raw_fd(), libc::F_GETFL) };
+        assert_eq!(flags & libc::O_ACCMODE, libc::O_RDONLY);
+        fs::File::from(fd).write_all(b"ssal")?;
+        let mut frame = [0u8; 4];
+        fs::File::from(received_fd).read_exact(&mut frame)?;
+        assert_eq!(&frame, b"ssal");
+        Ok(())
     }
-    let n = unsafe { libc::sendmsg(sock_fd, &msg, 0) };
-    if n < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }

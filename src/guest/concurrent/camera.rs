@@ -1,5 +1,5 @@
 use crate::guest::init::{binder_service::BinderService, Service};
-use std::{io, path::Path};
+use std::{io, path::Path, process::Stdio};
 
 const HAL: &str = "android.hardware.camera.provider.ICameraProvider/internal/0";
 pub(super) const VINTF: &str = r#"<manifest version="1.0" type="framework">
@@ -18,13 +18,13 @@ pub(crate) const SERVICE: BinderService = BinderService {
     exec_type: "ssal_camera_exec",
 };
 
-pub(in crate::guest) fn start(root: &Path, guest_binder: u64) -> io::Result<Service> {
+pub(in crate::guest) fn start(root: &Path, guest_binder: u64, input: Stdio) -> io::Result<Service> {
     let plan = ssal::guest_policy::runtime::load(root)?
         .ok_or_else(|| io::Error::other("Guest Camera SELinux policy missing"))?;
     let context = plan.context(SERVICE.domain, true)?;
     crate::diagnostics::selinux::require_guest_domain_mode(&plan, &context)?;
 
-    let mut service = Service::start(
+    let mut service = Service::start_with_input(
         root,
         SERVICE.executable,
         &["serve", &guest_binder.to_string(), &context],
@@ -32,6 +32,7 @@ pub(in crate::guest) fn start(root: &Path, guest_binder: u64) -> io::Result<Serv
         1047,
         None,
         &[],
+        input,
     )?;
     service.wait_text(&format!("guest_binder_registered={HAL}"))?;
     println!(

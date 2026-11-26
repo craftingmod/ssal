@@ -15,23 +15,97 @@ main {
 h1 {
   margin-bottom: 0.5rem;
 }
+section {
+  margin: 1.5rem 0;
+  padding: 1rem;
+  border-radius: 0.75rem;
+  background: light-dark(#ffffff, #1d222a);
+  border: 1px solid light-dark(#dcdfe6, #2d3440);
+}
+h2 {
+  margin-top: 0;
+  font-size: 1.1rem;
+}
 p {
   line-height: 1.5;
 }
 button {
   border: 0;
   border-radius: 0.65rem;
-  padding: 0.85rem 1.2rem;
+  padding: 0.75rem 1.1rem;
   background: #4969d8;
   color: white;
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
+button.secondary {
+  background: light-dark(#64748b, #475569);
+}
+button.danger {
+  background: #c94141;
+  padding: 0.4rem 0.75rem;
+  font-size: 0.875rem;
+}
 button:disabled {
   opacity: 0.55;
   cursor: wait;
 }
-#status, #surface-admin-status {
+.relay-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin-top: 0.75rem;
+}
+.relay-controls input[type="search"],
+.relay-controls select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.6rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid light-dark(#cbd5e1, #384152);
+  background: light-dark(#f8fafc, #14171c);
+  color: inherit;
+  font: inherit;
+}
+.checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.92rem;
+}
+.button-row {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.app-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.75rem 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.app-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: 0.5rem;
+  background: light-dark(#f1f5f9, #14171c);
+  font-size: 0.92rem;
+}
+.app-meta {
+  display: flex;
+  flex-direction: column;
+  word-break: break-all;
+}
+.app-uid {
+  font-size: 0.8rem;
+  opacity: 0.75;
+}
+#status, #surface-admin-status, #relay-status {
   white-space: pre-wrap;
 }

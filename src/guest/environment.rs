@@ -198,6 +198,7 @@ fn guest_build_props(
     graphics: bool,
     graphics_system_server: bool,
     debug: bool,
+    camera_enabled: bool,
     host_model: Option<&str>,
 ) -> Vec<String> {
     let arch = guest_arch();
@@ -214,7 +215,6 @@ fn guest_build_props(
         "dalvik.vm.dex2oat64.enabled=true",
         "ro.zygote.disable_gl_preload=1",
         "ro.radio.noril=yes",
-        "config.disable_cameraservice=true",
         "ro.product.brand=SSAL",
         "ro.product.system.brand=SSAL",
         "ro.product.manufacturer=SSAL",
@@ -224,6 +224,7 @@ fn guest_build_props(
     .into_iter()
     .map(str::to_owned)
     .collect();
+    build_props.push(format!("config.disable_cameraservice={}", !camera_enabled));
     build_props.push(format!("ro.product.name=ssal_{arch}"));
     build_props.push(format!("ro.product.system.name=ssal_{arch}"));
     build_props.push(format!("ro.product.device=ssal_{arch}"));
@@ -274,6 +275,7 @@ pub(crate) fn start_property_service(
     bin: &Path,
     host_mount_namespace: &Path,
     initrc: bool,
+    camera_enabled: bool,
 ) -> io::Result<Service> {
     crate::guest::mount::apex::verify_ready(mounts, root)?;
     // Reuse the established servicemanager view: libselinux rejects an RO root.
@@ -310,6 +312,7 @@ pub(crate) fn start_property_service(
         crate::guest::concurrent::graphics::requested(),
         crate::guest::launcher::graphics_system_server_requested(),
         crate::guest::debug_requested(),
+        camera_enabled,
         host_model.as_deref(),
     );
     fs::write(&overrides, build_props.join("\n") + "\n")?;
@@ -978,7 +981,7 @@ mod tests {
 
     #[test]
     fn guest_build_props_only_overrides_debug_properties_when_requested() {
-        let normal = guest_build_props(false, false, false, Some("SM-S937N"));
+        let normal = guest_build_props(false, false, false, false, Some("SM-S937N"));
         assert!(!normal.iter().any(|p| p == "ro.build.type=userdebug"));
         assert!(!normal.iter().any(|p| p == "ro.debuggable=1"));
         assert!(!normal.iter().any(|p| p == "service.adb.tcp.port=5555"));
@@ -993,11 +996,19 @@ mod tests {
         assert!(normal.contains(&expected_name));
         assert!(normal.contains(&expected_device));
 
-        let debug = guest_build_props(false, false, true, None);
+        let debug = guest_build_props(false, false, true, false, None);
         assert!(debug.iter().any(|p| p == "ro.build.type=userdebug"));
         assert!(debug.iter().any(|p| p == "ro.debuggable=1"));
         assert!(debug.iter().any(|p| p == "service.adb.tcp.port=5555"));
         assert!(debug.iter().any(|p| p == "ro.adb.secure=0"));
         assert!(!debug.iter().any(|p| p.starts_with("ro.product.model=")));
+    }
+
+    #[test]
+    fn guest_build_props_follow_camera_availability() {
+        let enabled = guest_build_props(true, true, false, true, None);
+        assert!(enabled.iter().any(|p| p == "config.disable_cameraservice=false"));
+        let disabled = guest_build_props(true, true, false, false, None);
+        assert!(disabled.iter().any(|p| p == "config.disable_cameraservice=true"));
     }
 }

@@ -1636,6 +1636,11 @@ pub(crate) fn verify(
     let mut property_service = None;
     let mut shell_environment = None;
     let mut input_relay = None;
+    let camera_enabled = system_server_graphics
+        && bin.join("ssal-virtual-audio").is_file()
+        && !crate::guest::disabled("CAMERA")
+        && root.join("run/ssal/ssal-virtual-camera").is_file()
+        && root.join("system/bin/cameraserver").is_file();
     let result = (|| {
         {
             property_service = Some(start_property_service(
@@ -1644,6 +1649,7 @@ pub(crate) fn verify(
                 &bin,
                 host_mount_namespace,
                 use_initrc,
+                camera_enabled,
             )?);
             crate::guest::mount::seal_system(root)?;
             shell_environment = Some(crate::guest::environment::Published::new(
@@ -2095,8 +2101,10 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                 vaudio.wait_text(
                     "guest_hwbinder_registered=android.hardware.audio@7.0::IDevicesFactory/default",
                 )?;
-                if let Some(surface) = &surface {
-                    match microphone::Relay::start(root, vaudio.pid(), surface.app.clone()) {
+                let relay_app = surface.as_ref().map(|s| s.app.clone());
+                let host_root = Path::new(ssal::unix::ROOT);
+                if relay_app.is_some() || ssal::relay::mic_socket_path(host_root).exists() {
+                    match microphone::Relay::start(root, vaudio.pid(), relay_app.clone()) {
                         Ok(relay) => _microphone = Some(relay),
                         Err(err) => eprintln!("Guest microphone relay unavailable: {err}"),
                     }
@@ -2129,28 +2137,34 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                         )?);
                     }
                 }
-                if !crate::guest::disabled("CAMERA")
-                    && root.join("run/ssal/ssal-virtual-camera").is_file()
-                {
-                    let vcam = concurrent_camera::start(root, guest_binder)?;
-                    if let Some(surface) = &surface {
-                        match camera::Relay::start(root, vcam.pid(), surface.app.clone()) {
-                            Ok(relay) => _camera = Some(relay),
-                            Err(err) => eprintln!("Guest camera relay unavailable: {err}"),
-                        }
-                    }
+                if camera_enabled {
+                    let (vcam_input, relay_handle) = if relay_app.is_some()
+                        || ssal::relay::camera_socket_path(host_root).exists()
+                    {
+                        let (guest_sock, host_sock) = std::os::unix::net::UnixStream::pair()?;
+                        let relay = match camera::Relay::start(root, host_sock, relay_app) {
+                            Ok(relay) => Some(relay),
+                            Err(err) => {
+                                eprintln!("Guest camera relay unavailable: {err}");
+                                None
+                            }
+                        };
+                        (Stdio::from(std::os::fd::OwnedFd::from(guest_sock)), relay)
+                    } else {
+                        (Stdio::null(), None)
+                    };
+                    _camera = relay_handle;
+                    let vcam = concurrent_camera::start(root, guest_binder, vcam_input)?;
                     boot_services.push(vcam);
-                    if root.join("system/bin/cameraserver").is_file() {
-                        boot_services.push(Service::start(
-                            root,
-                            "/system/bin/cameraserver",
-                            &[],
-                            "cameraserver",
-                            1047,
-                            Some(GUEST_PROBE_CONTEXT),
-                            &[],
-                        )?);
-                    }
+                    boot_services.push(Service::start(
+                        root,
+                        "/system/bin/cameraserver",
+                        &[],
+                        "cameraserver",
+                        1047,
+                        Some(GUEST_PROBE_CONTEXT),
+                        &[],
+                    )?);
                 }
             }
         }

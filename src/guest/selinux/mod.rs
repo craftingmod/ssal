@@ -13,7 +13,7 @@ pub mod native;
 pub mod runtime;
 mod symbols;
 
-const VERSION: u32 = 100;
+const VERSION: u32 = 104;
 
 const HOST_MLS_ATTRIBUTES: &[&str] = &[
     "mlstrustedsubject",
@@ -2333,6 +2333,38 @@ mod tests {
                         target == "binder_device" || target.contains("sysfs")
                     })
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn guest_camera_uses_preconnected_relay_socket_without_ksu_connectto() -> io::Result<()> {
+        let mut inputs = fixture();
+        inputs
+            .get_mut("system/etc/selinux/plat_sepolicy.cil")
+            .unwrap()
+            .push_str(" (type servicemanager) (type cameraserver) (type hal_camera_service)");
+        let plan = generate("p0001", &inputs)?;
+        let camera = &plan.types["ssal_camera"];
+        let rule = format!("allow {camera} ksu unix_stream_socket {{ getattr read write shutdown }}");
+        assert!(plan.rules.contains(&rule));
+        let commands = &plan.native_rules[&rule];
+        for permission in ["getattr", "read", "write", "shutdown"] {
+            assert!(commands.iter().any(|command| {
+                command.args == [camera.as_str(), "ksu", "unix_stream_socket", permission]
+            }));
+        }
+        assert!(!plan.rules.iter().any(|r| {
+            r.starts_with(&format!("allow {camera} ksu ")) && r.contains("connectto")
+        }));
+        assert!(!plan.rules.contains(&format!(
+            "allow {camera} ksu fifo_file {{ read write getattr }}"
+        )));
+        assert!(plan.rules.contains(&format!("allow {camera} ksu fifo_file {{ write }}")));
+        let ring = &plan.types["ssal_camera_ring"];
+        let fd_use = format!("allow {camera} {ring} fd {{ use }}");
+        assert_eq!(plan.native_rules[&fd_use][0].args, [camera.as_str(), ring.as_str(), "fd", "use"]);
+        assert!(plan.rules.contains(&format!("allow ksu {ring} process {{ dyntransition }}")));
+        assert!(!plan.rules.contains(&format!("allow {camera} untrusted_app fd {{ use }}")));
         Ok(())
     }
 
