@@ -34,3 +34,12 @@ allow ssal_guest_property_serial tmpfs filesystem associate
 allow ssal_guest_property_socket tmpfs filesystem associate
 type_transition ssal_property ssal_guest_property_dir file ssal_guest_property_area
 type_transition ssal_property ssal_guest_property_data_file file ssal_guest_property_data_file
+# Dedicated Host relay daemon domain (keeps ssald in ksu).
+type ssal_relayd domain
+typeattribute ssal_relayd mlstrustedsubject
+permissive ssal_relayd
+allow ksu ssal_relayd process transition
+allow ssal_relayd ksu_file file entrypoint
+allow ssal_relayd system_file file entrypoint
+allow kernel ssal_relayd fd use
+allow ksu ssal_relayd unix_stream_socket connectto

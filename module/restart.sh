@@ -30,7 +30,22 @@ if pidof ssal-relayd >/dev/null 2>&1; then
     done
     if pidof ssal-relayd >/dev/null 2>&1; then killall ssal-relayd 2>/dev/null || true; fi
 fi
-"$MODDIR/bin/ssal-relayd" >> "$ROOT/logs/relayd.log" 2>&1 &
+if [ "$(/system/bin/runcon u:r:ssal_relayd:s0 /system/bin/id -Z 2>/dev/null)" != u:r:ssal_relayd:s0 ] && [ -x /data/adb/ksud ]; then
+    /data/adb/ksud sepolicy apply "type ssal_relayd domain
+typeattribute ssal_relayd mlstrustedsubject
+permissive ssal_relayd
+allow ksu ssal_relayd process transition
+allow ssal_relayd ksu_file file entrypoint
+allow ssal_relayd system_file file entrypoint
+allow kernel ssal_relayd fd use
+allow ksu ssal_relayd unix_stream_socket connectto" >/dev/null 2>&1 || true
+fi
+if [ "$(/system/bin/runcon u:r:ssal_relayd:s0 /system/bin/id -Z 2>/dev/null)" = u:r:ssal_relayd:s0 ]; then
+    /system/bin/runcon u:r:ssal_relayd:s0 "$MODDIR/bin/ssal-relayd" >> "$ROOT/logs/relayd.log" 2>&1 &
+else
+    echo 'ssal_relayd SELinux context is unavailable' >&2
+    exit 1
+fi
 i=0
 while [ "$i" -lt 50 ]; do
     if "$MODDIR/bin/ssal" status >/dev/null 2>&1; then exit 0; fi
