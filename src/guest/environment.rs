@@ -220,6 +220,8 @@ fn guest_build_props(
         "ro.product.manufacturer=SSAL",
         "ro.product.system.manufacturer=SSAL",
         "ro.product.board=ssal",
+        // Enable framework-side Codec2 persistent input surfaces without legacy IOmx.
+        "debug.stagefright.c2inputsurface=-1",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -989,6 +991,7 @@ mod tests {
         assert!(normal.iter().any(|p| p == "ro.product.brand=SSAL"));
         assert!(normal.iter().any(|p| p == "ro.product.manufacturer=SSAL"));
         assert!(normal.iter().any(|p| p == "ro.product.board=ssal"));
+        assert!(normal.iter().any(|p| p == "debug.stagefright.c2inputsurface=-1"));
         assert!(normal.iter().any(|p| p == "ro.product.model=SM-S937N"));
         assert!(normal.iter().any(|p| p == "ro.product.system.model=SM-S937N"));
         let expected_name = format!("ro.product.name=ssal_{}", guest_arch());

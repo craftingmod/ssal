@@ -343,6 +343,7 @@ impl CameraDeviceSession {
 
     fn worker_loop(self: Arc<Self>) {
         let mut last_seq = 0u64;
+        let mut last_ts_ns = 0i64;
         loop {
             let req = {
                 let (lock, cv) = &*self.state;
@@ -369,12 +370,14 @@ impl CameraDeviceSession {
                 last_seq,
                 Duration::from_millis(250),
             );
-            let (ts_ns, src_w, src_h, frame_bytes) = if let Some((meta, bytes)) = frame_opt {
+            let (raw_ts_ns, src_w, src_h, frame_bytes) = if let Some((meta, bytes)) = frame_opt {
                 last_seq = meta.seq;
                 (meta.timestamp_ns, meta.width, meta.height, Some(bytes))
             } else {
                 (monotonic_ns(), 0, 0, None)
             };
+            let ts_ns = raw_ts_ns.max(last_ts_ns.saturating_add(1));
+            last_ts_ns = ts_ns;
 
             let shutter = NotifyMsg::Shutter(ShutterMsg {
                 frameNumber: req.frame_number,
@@ -536,7 +539,7 @@ impl ICameraDeviceSession for SessionWrapper {
         let mut hal_streams = Vec::with_capacity(requested_configuration.streams.len());
         let mut target_w = 1280u32;
         let mut target_h = 720u32;
-        let mut picked_preview = false;
+        let mut best_area = 0u64;
 
         {
             let (lock, _) = &*self.0.state;
@@ -553,10 +556,15 @@ impl ICameraDeviceSession for SessionWrapper {
                 } else {
                     s.format
                 };
-                if !picked_preview && override_fmt != PixelFormat::BLOB {
-                    target_w = s.width.max(16) as u32;
-                    target_h = s.height.max(16) as u32;
-                    picked_preview = true;
+                if override_fmt != PixelFormat::BLOB {
+                    let w = s.width.max(16) as u32;
+                    let h = s.height.max(16) as u32;
+                    let area = (w as u64) * (h as u64);
+                    if area > best_area {
+                        target_w = w;
+                        target_h = h;
+                        best_area = area;
+                    }
                 }
                 eprintln!(
                     "camera {}: configureStream id={} {}x{} req_fmt={} override_fmt={}",
