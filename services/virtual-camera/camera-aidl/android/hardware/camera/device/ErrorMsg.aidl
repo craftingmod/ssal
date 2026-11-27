@@ -2,6 +2,6 @@ package android.hardware.camera.device;
 @VintfStability
 parcelable ErrorMsg {
   int frameNumber;
-  long errorStreamId;
+  int errorStreamId;
   android.hardware.camera.device.ErrorCode errorCode;
 }

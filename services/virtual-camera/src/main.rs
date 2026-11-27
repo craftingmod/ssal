@@ -18,6 +18,8 @@ use android::hardware::camera::device::{
     CameraOfflineSessionInfo::CameraOfflineSessionInfo,
     CaptureRequest::CaptureRequest,
     CaptureResult::CaptureResult,
+    ErrorCode::ErrorCode,
+    ErrorMsg::ErrorMsg,
     HalStream::HalStream,
     ICameraDevice::{BnCameraDevice, ICameraDevice},
     ICameraDeviceCallback::ICameraDeviceCallback,
@@ -62,7 +64,7 @@ use std::sync::{
     Arc, Condvar, Mutex,
 };
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HAL: &str = "android.hardware.camera.provider.ICameraProvider/internal/0";
 const FMQ_CAPACITY: usize = 1024 * 1024;
@@ -161,6 +163,7 @@ struct SessionState {
     streams: HashMap<i32, StreamInfo>,
     buffers: HashMap<(i32, i64), buffer::ImportedBuffer>,
     pending: VecDeque<PendingRequest>,
+    in_flight: bool,
     closed: bool,
 }
 
@@ -202,6 +205,7 @@ impl CameraDeviceSession {
                 streams: HashMap::new(),
                 buffers: HashMap::new(),
                 pending: VecDeque::new(),
+                in_flight: false,
                 closed: false,
             }),
             Condvar::new(),
@@ -228,15 +232,111 @@ impl CameraDeviceSession {
         Ok(BnCameraDeviceSession::new_binder(SessionWrapper(session)))
     }
 
+    fn abort_request(&self, req: PendingRequest) {
+        let err_msg = NotifyMsg::Error(ErrorMsg {
+            frameNumber: req.frame_number,
+            errorStreamId: -1,
+            errorCode: ErrorCode::ERROR_REQUEST,
+        });
+        if let Err(err) = self.callback.r#notify(&[err_msg]) {
+            eprintln!(
+                "camera {}: notify(ERROR_REQUEST) failed frame={}: {err:?}",
+                self.camera_id, req.frame_number
+            );
+        }
+        let out_buffers = req
+            .outputs
+            .into_iter()
+            .map(|b| StreamBuffer {
+                streamId: b.stream_id,
+                bufferId: b.buffer_id,
+                buffer: NativeHandle {
+                    fds: Vec::new(),
+                    ints: Vec::new(),
+                },
+                status: BufferStatus::ERROR,
+                acquireFence: NativeHandle {
+                    fds: Vec::new(),
+                    ints: Vec::new(),
+                },
+                releaseFence: NativeHandle {
+                    fds: b.acquire_fence.map(ParcelFileDescriptor::new).into_iter().collect(),
+                    ints: Vec::new(),
+                },
+            })
+            .collect();
+        if let Err(err) = self.callback.r#processCaptureResult(&[CaptureResult {
+            frameNumber: req.frame_number,
+            fmqResultSize: 0,
+            result: CameraMetadata {
+                metadata: Vec::new(),
+            },
+            outputBuffers: out_buffers,
+            inputBuffer: StreamBuffer {
+                streamId: -1,
+                bufferId: 0,
+                buffer: NativeHandle {
+                    fds: Vec::new(),
+                    ints: Vec::new(),
+                },
+                status: BufferStatus::OK,
+                acquireFence: NativeHandle {
+                    fds: Vec::new(),
+                    ints: Vec::new(),
+                },
+                releaseFence: NativeHandle {
+                    fds: Vec::new(),
+                    ints: Vec::new(),
+                },
+            },
+            partialResult: 0,
+            physicalCameraMetadata: Vec::new(),
+        }]) {
+            eprintln!(
+                "camera {}: abort processCaptureResult failed frame={}: {err:?}",
+                self.camera_id, req.frame_number
+            );
+        }
+    }
+
+    fn wait_idle_and_drain(&self, mark_closed: bool) -> Vec<PendingRequest> {
+        let (lock, cv) = &*self.state;
+        let mut guard = lock.lock().unwrap();
+        if mark_closed {
+            guard.closed = true;
+        }
+        let drained: Vec<PendingRequest> = guard.pending.drain(..).collect();
+        cv.notify_all();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while guard.in_flight {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let (next_guard, res) = cv.wait_timeout(guard, deadline - now).unwrap();
+            guard = next_guard;
+            if res.timed_out() {
+                break;
+            }
+        }
+        if guard.in_flight {
+            eprintln!(
+                "camera {}: wait_idle_and_drain timed out with in_flight request",
+                self.camera_id
+            );
+        }
+        drained
+    }
+
     fn close_internal(&self) {
         self.stop.store(true, Ordering::Relaxed);
-        let (lock, cv) = &*self.state;
+        let drained = self.wait_idle_and_drain(true);
+        for req in drained {
+            self.abort_request(req);
+        }
         {
-            let mut guard = lock.lock().unwrap();
-            guard.closed = true;
-            guard.pending.clear();
-            guard.buffers.clear();
-            cv.notify_all();
+            let (lock, _) = &*self.state;
+            lock.lock().unwrap().buffers.clear();
         }
         let _ = self.host.close(self.camera_id, self.session_id);
     }
@@ -253,7 +353,11 @@ impl CameraDeviceSession {
                 if guard.closed || self.stop.load(Ordering::Relaxed) {
                     break;
                 }
-                guard.pending.pop_front()
+                let next = guard.pending.pop_front();
+                if next.is_some() {
+                    guard.in_flight = true;
+                }
+                next
             };
 
             let Some(req) = req else {
@@ -398,6 +502,13 @@ impl CameraDeviceSession {
                     self.camera_id, req.frame_number
                 );
             }
+
+            {
+                let (lock, cv) = &*self.state;
+                let mut guard = lock.lock().unwrap();
+                guard.in_flight = false;
+                cv.notify_all();
+            }
         }
     }
 }
@@ -508,60 +619,16 @@ impl ICameraDeviceSession for SessionWrapper {
     }
 
     fn r#flush(&self) -> BinderResult<()> {
-        let drained: Vec<PendingRequest> = {
-            let (lock, _) = &*self.0.state;
-            let mut guard = lock.lock().unwrap();
-            guard.pending.drain(..).collect()
-        };
+        let drained = self.0.wait_idle_and_drain(false);
+        let drained_len = drained.len();
         for req in drained {
-            let out_buffers = req
-                .outputs
-                .into_iter()
-                .map(|b| StreamBuffer {
-                    streamId: b.stream_id,
-                    bufferId: b.buffer_id,
-                    buffer: NativeHandle {
-                        fds: Vec::new(),
-                        ints: Vec::new(),
-                    },
-                    status: BufferStatus::ERROR,
-                    acquireFence: NativeHandle {
-                        fds: Vec::new(),
-                        ints: Vec::new(),
-                    },
-                    releaseFence: NativeHandle {
-                        fds: Vec::new(),
-                        ints: Vec::new(),
-                    },
-                })
-                .collect();
-            let _ = self.0.callback.r#processCaptureResult(&[CaptureResult {
-                frameNumber: req.frame_number,
-                fmqResultSize: 0,
-                result: CameraMetadata {
-                    metadata: Vec::new(),
-                },
-                outputBuffers: out_buffers,
-                inputBuffer: StreamBuffer {
-                    streamId: -1,
-                    bufferId: 0,
-                    buffer: NativeHandle {
-                        fds: Vec::new(),
-                        ints: Vec::new(),
-                    },
-                    status: BufferStatus::OK,
-                    acquireFence: NativeHandle {
-                        fds: Vec::new(),
-                        ints: Vec::new(),
-                    },
-                    releaseFence: NativeHandle {
-                        fds: Vec::new(),
-                        ints: Vec::new(),
-                    },
-                },
-                partialResult: 1,
-                physicalCameraMetadata: Vec::new(),
-            }]);
+            self.0.abort_request(req);
+        }
+        if drained_len > 0 {
+            eprintln!(
+                "camera {}: flush completed drained={drained_len}",
+                self.0.camera_id
+            );
         }
         Ok(())
     }
