@@ -164,6 +164,7 @@ struct SessionState {
 
 struct CameraDeviceSession {
     camera_id: u32,
+    session_id: u64,
     host: Arc<HostClient>,
     callback: Strong<dyn ICameraDeviceCallback>,
     req_fmq: Mutex<MessageQueue<i8>>,
@@ -179,6 +180,7 @@ impl Interface for CameraDeviceSession {}
 impl CameraDeviceSession {
     fn new(
         camera_id: u32,
+        session_id: u64,
         host: Arc<HostClient>,
         callback: Strong<dyn ICameraDeviceCallback>,
     ) -> std::io::Result<Strong<dyn ICameraDeviceSession>> {
@@ -205,6 +207,7 @@ impl CameraDeviceSession {
         let stop = Arc::new(AtomicBool::new(false));
         let session = Arc::new(Self {
             camera_id,
+            session_id,
             host: Arc::clone(&host),
             callback: callback.clone(),
             req_fmq: Mutex::new(req_fmq),
@@ -221,6 +224,19 @@ impl CameraDeviceSession {
             .spawn(move || worker_session.worker_loop())?;
 
         Ok(BnCameraDeviceSession::new_binder(SessionWrapper(session)))
+    }
+
+    fn close_internal(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let (lock, cv) = &*self.state;
+        {
+            let mut guard = lock.lock().unwrap();
+            guard.closed = true;
+            guard.pending.clear();
+            guard.buffers.clear();
+            cv.notify_all();
+        }
+        let _ = self.host.close(self.camera_id, self.session_id);
     }
 
     fn worker_loop(self: Arc<Self>) {
@@ -282,6 +298,16 @@ impl CameraDeviceSession {
                             let write_res = if stream.format == PixelFormat::BLOB {
                                 buffer::write_jpeg_to_stream_buffer(
                                     &raw_fds,
+                                    bytes,
+                                    src_w,
+                                    src_h,
+                                )
+                            } else if stream.format.0 == 1 || stream.format.0 == 2 {
+                                buffer::write_rgba_to_stream_buffer(
+                                    &raw_fds,
+                                    &cached.ints,
+                                    stream.width,
+                                    stream.height,
                                     bytes,
                                     src_w,
                                     src_h,
@@ -394,20 +420,17 @@ impl CameraDeviceSession {
 
 struct SessionWrapper(Arc<CameraDeviceSession>);
 
+impl Drop for SessionWrapper {
+    fn drop(&mut self) {
+        self.0.close_internal();
+    }
+}
+
 impl Interface for SessionWrapper {}
 
 impl ICameraDeviceSession for SessionWrapper {
     fn r#close(&self) -> BinderResult<()> {
-        self.0.stop.store(true, Ordering::Relaxed);
-        let (lock, cv) = &*self.0.state;
-        {
-            let mut guard = lock.lock().unwrap();
-            guard.closed = true;
-            guard.pending.clear();
-            guard.buffers.clear();
-            cv.notify_all();
-        }
-        let _ = self.0.host.close(self.0.camera_id);
+        self.0.close_internal();
         Ok(())
     }
 
@@ -440,6 +463,15 @@ impl ICameraDeviceSession for SessionWrapper {
                     target_h = s.height.max(16) as u32;
                     picked_preview = true;
                 }
+                eprintln!(
+                    "camera {}: configureStream id={} {}x{} req_fmt={} override_fmt={}",
+                    self.0.camera_id,
+                    s.id,
+                    s.width,
+                    s.height,
+                    s.format.0,
+                    override_fmt.0
+                );
                 guard.streams.insert(
                     s.id,
                     StreamInfo {
@@ -462,10 +494,21 @@ impl ICameraDeviceSession for SessionWrapper {
             }
         }
 
-        if let Ok(status) = self.0.host.configure(self.0.camera_id, target_w, target_h, 30) {
-            if status != STATUS_OK {
+        match self.0.host.configure(
+            self.0.camera_id,
+            self.0.session_id,
+            target_w,
+            target_h,
+            30,
+        ) {
+            Ok(status) if status != STATUS_OK => {
                 return Err(cam_err(map_host_status(status)));
             }
+            Err(err) => {
+                eprintln!("camera {}: relay MSG_CONFIGURE failed: {err}", self.0.camera_id);
+                return Err(cam_err(CamStatus::CAMERA_DISCONNECTED));
+            }
+            Ok(_) => {}
         }
         Ok(hal_streams)
     }
@@ -704,19 +747,21 @@ impl ICameraDevice for CameraDevice {
     ) -> BinderResult<Strong<dyn ICameraDeviceSession>> {
         let id = self.camera_id;
         eprintln!("camera {id}: open requested");
-        match self.host.open(id) {
-            Ok(status) => {
-                eprintln!("camera {id}: relay MSG_OPEN status={status}");
+        let session_id = match self.host.open(id) {
+            Ok((status, sid)) => {
+                eprintln!("camera {id}: relay MSG_OPEN status={status} sid={sid}");
                 if status != STATUS_OK {
                     return Err(cam_err(map_host_status(status)));
                 }
+                sid
             }
             Err(error) => {
                 eprintln!("camera {id}: relay MSG_OPEN failed: {error}");
                 return Err(cam_err(CamStatus::CAMERA_DISCONNECTED));
             }
-        }
-        CameraDeviceSession::new(id, Arc::clone(&self.host), callback.clone()).map_err(|error| {
+        };
+        CameraDeviceSession::new(id, session_id, Arc::clone(&self.host), callback.clone()).map_err(|error| {
+            let _ = self.host.close(id, session_id);
             eprintln!("camera {id}: session creation failed: {error}");
             cam_err(CamStatus::INTERNAL_ERROR)
         })

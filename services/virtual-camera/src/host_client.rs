@@ -56,6 +56,8 @@ struct SharedState {
     statuses: VecDeque<(u8, u8)>,
     latest_frame: [Option<FrameMeta>; 2],
     device_status: [u8; 2],
+    next_session_id: u64,
+    active_session: [u64; 2],
 }
 
 impl Drop for SharedState {
@@ -88,6 +90,8 @@ impl HostClient {
                     statuses: VecDeque::new(),
                     latest_frame: [None, None],
                     device_status: [STATUS_OK, STATUS_OK],
+                    next_session_id: 1,
+                    active_session: [0, 0],
                 }),
                 Condvar::new(),
             )),
@@ -163,6 +167,7 @@ impl HostClient {
             guard.statuses.clear();
             guard.latest_frame = [None, None];
             guard.device_status = [STATUS_OK, STATUS_OK];
+            guard.active_session = [0, 0];
         }
 
         let this = Arc::clone(self);
@@ -188,7 +193,9 @@ impl HostClient {
                     let timestamp_ns = i64::from_le_bytes(payload[16..24].try_into().unwrap());
                     let seq = u64::from_le_bytes(payload[24..32].try_into().unwrap());
                     if (camera_id as usize) < 2 {
-                        guard.latest_frame[camera_id as usize] = Some(FrameMeta {
+                        let idx = camera_id as usize;
+                        guard.device_status[idx] = STATUS_OK;
+                        guard.latest_frame[idx] = Some(FrameMeta {
                             camera_id,
                             slot_idx,
                             width,
@@ -202,6 +209,7 @@ impl HostClient {
                     let camera_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
                     if (camera_id as usize) < 2 {
                         guard.device_status[camera_id as usize] = payload[4];
+                        eprintln!("camera {camera_id}: host device_status={}", payload[4]);
                     }
                 }
                 _ => {}
@@ -252,21 +260,65 @@ impl HostClient {
         }
     }
 
-    pub fn open(self: &Arc<Self>, camera_id: u32) -> io::Result<u8> {
-        self.send_request(MSG_OPEN, &camera_id.to_le_bytes())
+    pub fn open(self: &Arc<Self>, camera_id: u32) -> io::Result<(u8, u64)> {
+        let status = self.send_request(MSG_OPEN, &camera_id.to_le_bytes())?;
+        if status == STATUS_OK && (camera_id as usize) < 2 {
+            let idx = camera_id as usize;
+            let mut guard = self.inner.0.lock().unwrap();
+            let sid = guard.next_session_id;
+            guard.next_session_id += 1;
+            guard.active_session[idx] = sid;
+            guard.latest_frame[idx] = None;
+            guard.device_status[idx] = STATUS_OK;
+            self.inner.1.notify_all();
+            return Ok((status, sid));
+        }
+        Ok((status, 0))
     }
 
-    pub fn close(self: &Arc<Self>, camera_id: u32) -> io::Result<u8> {
+    pub fn close(self: &Arc<Self>, camera_id: u32, session_id: u64) -> io::Result<u8> {
+        let idx = camera_id as usize;
+        {
+            let mut guard = self.inner.0.lock().unwrap();
+            if idx >= 2 || session_id == 0 || guard.active_session[idx] != session_id {
+                return Ok(STATUS_OK);
+            }
+            guard.active_session[idx] = 0;
+            guard.latest_frame[idx] = None;
+        }
         self.send_request(MSG_CLOSE, &camera_id.to_le_bytes())
     }
 
-    pub fn configure(self: &Arc<Self>, camera_id: u32, width: u32, height: u32, fps: u32) -> io::Result<u8> {
+    pub fn configure(
+        self: &Arc<Self>,
+        camera_id: u32,
+        session_id: u64,
+        width: u32,
+        height: u32,
+        fps: u32,
+    ) -> io::Result<u8> {
+        let idx = camera_id as usize;
+        {
+            let guard = self.inner.0.lock().unwrap();
+            if idx >= 2 || session_id == 0 || guard.active_session[idx] != session_id {
+                return Ok(STATUS_DISCONNECTED);
+            }
+        }
         let mut payload = Vec::with_capacity(16);
         payload.extend_from_slice(&camera_id.to_le_bytes());
         payload.extend_from_slice(&width.to_le_bytes());
         payload.extend_from_slice(&height.to_le_bytes());
         payload.extend_from_slice(&fps.to_le_bytes());
-        self.send_request(MSG_CONFIGURE, &payload)
+        let status = self.send_request(MSG_CONFIGURE, &payload)?;
+        if status == STATUS_OK {
+            let mut guard = self.inner.0.lock().unwrap();
+            if guard.active_session[idx] == session_id {
+                guard.latest_frame[idx] = None;
+                guard.device_status[idx] = STATUS_OK;
+                self.inner.1.notify_all();
+            }
+        }
+        Ok(status)
     }
 
     pub fn set_control(self: &Arc<Self>, camera_id: u32, torch_on: bool, zoom_x100: u32) -> io::Result<()> {
@@ -314,7 +366,7 @@ impl HostClient {
                     }
                 }
             }
-            if !guard.connected || guard.device_status[idx] != STATUS_OK {
+            if !guard.connected {
                 return None;
             }
             let now = Instant::now();

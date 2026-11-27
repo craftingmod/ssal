@@ -28,11 +28,14 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 internal class CameraHostBridge(private val context: Context) {
     private val lock = Any()
+    private val sessionOpLock = Any()
     private val path by lazy { File(context.cacheDir, "ssal-camera.sock") }
     private var serverSocket: LocalSocket? = null
     private var activePeer: LocalSocket? = null
@@ -49,6 +52,11 @@ internal class CameraHostBridge(private val context: Context) {
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
     private var openVirtualId: Int = -1
+    private var desiredVirtualId: Int = -1
+    private var desiredWidth: Int = 0
+    private var desiredHeight: Int = 0
+    private var availabilityCallback: CameraManager.AvailabilityCallback? = null
+    private var reopenExecutor: ExecutorService? = null
 
     private val hostIds = arrayOfNulls<String>(2)
     private val hostOrientations = intArrayOf(90, 270)
@@ -92,11 +100,34 @@ internal class CameraHostBridge(private val context: Context) {
                 start()
                 cameraHandler = Handler(looper)
             }
+            val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "SsalCamReopen") }
+            reopenExecutor = executor
+            val manager = context.getSystemService(CameraManager::class.java)
+            val cb = object : CameraManager.AvailabilityCallback() {
+                override fun onCameraAvailable(cameraId: String) {
+                    val targetVirtualId = synchronized(lock) {
+                        if (running && activePeer != null && cameraDevice == null &&
+                            desiredVirtualId in 0..1 && hostIds[desiredVirtualId] == cameraId
+                        ) {
+                            desiredVirtualId
+                        } else {
+                            -1
+                        }
+                    }
+                    if (targetVirtualId >= 0) {
+                        runCatching { executor.execute { tryReacquireCamera(targetVirtualId) } }
+                    }
+                }
+            }
+            availabilityCallback = cb
+            runCatching { manager?.registerAvailabilityCallback(cb, cameraHandler) }
             Thread({ acceptLoop(sock, listener) }, "SsalCamBridge").start()
         }
     }
 
     fun stop() {
+        val cb: CameraManager.AvailabilityCallback?
+        val executor: ExecutorService?
         synchronized(lock) {
             running = false
             activePeer?.let { runCatching { it.shutdownInput(); it.shutdownOutput(); it.close() } }
@@ -107,12 +138,25 @@ internal class CameraHostBridge(private val context: Context) {
             }
             serverSocket = null
             path.delete()
+            desiredVirtualId = -1
+            desiredWidth = 0
+            desiredHeight = 0
             closeCameraLocked()
+            cb = availabilityCallback
+            availabilityCallback = null
+            executor = reopenExecutor
+            reopenExecutor = null
             cameraThread?.quitSafely()
             cameraThread = null
             cameraHandler = null
             releaseRing()
         }
+        if (cb != null) {
+            runCatching {
+                context.getSystemService(CameraManager::class.java)?.unregisterAvailabilityCallback(cb)
+            }
+        }
+        executor?.shutdownNow()
     }
 
     private fun releaseRing() {
@@ -162,6 +206,9 @@ internal class CameraHostBridge(private val context: Context) {
                 } finally {
                     synchronized(lock) {
                         if (activePeer === peer) activePeer = null
+                        desiredVirtualId = -1
+                        desiredWidth = 0
+                        desiredHeight = 0
                         closeCameraLocked()
                     }
                 }
@@ -181,7 +228,11 @@ internal class CameraHostBridge(private val context: Context) {
             if (len < 0 || len > 65536) break
             val payload = ByteArray(len)
             if (len > 0) input.readFully(payload)
-            handleMessage(peer, msgType, payload)
+            try {
+                handleMessage(peer, msgType, payload)
+            } catch (e: Exception) {
+                Log.w(TAG, "handleMessage failed type=$msgType", e)
+            }
         }
     }
 
@@ -223,7 +274,17 @@ internal class CameraHostBridge(private val context: Context) {
             }
             MSG_CLOSE -> {
                 if (payload.size < 4) return
-                synchronized(lock) { closeCameraLocked() }
+                val camId = bb.int
+                synchronized(sessionOpLock) {
+                    synchronized(lock) {
+                        if (openVirtualId == camId || desiredVirtualId == camId) {
+                            desiredVirtualId = -1
+                            desiredWidth = 0
+                            desiredHeight = 0
+                            closeCameraLocked()
+                        }
+                    }
+                }
                 sendStatus(peer, MSG_CLOSE, STATUS_OK)
             }
             MSG_CONFIGURE -> {
@@ -243,8 +304,11 @@ internal class CameraHostBridge(private val context: Context) {
     private fun canUseCamera(): Boolean =
         context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
+    private fun openHostCamera(virtualId: Int): Int =
+        synchronized(sessionOpLock) { openHostCameraLocked(virtualId, isReacquire = false) }
+
     @SuppressLint("MissingPermission")
-    private fun openHostCamera(virtualId: Int): Int {
+    private fun openHostCameraLocked(virtualId: Int, isReacquire: Boolean): Int {
         if (!canUseCamera()) return STATUS_DISABLED
         if (virtualId !in 0..1) return STATUS_DISCONNECTED
         val realId = hostIds[virtualId] ?: return STATUS_DISCONNECTED
@@ -252,64 +316,158 @@ internal class CameraHostBridge(private val context: Context) {
         val handler = synchronized(lock) { cameraHandler } ?: return STATUS_ERROR
 
         synchronized(lock) {
-            if (cameraDevice != null && openVirtualId == virtualId) return STATUS_OK
+            if (isReacquire) {
+                if (!running || activePeer == null || cameraDevice != null || desiredVirtualId != virtualId) {
+                    return STATUS_OK
+                }
+            } else {
+                if (desiredVirtualId != virtualId) {
+                    desiredWidth = 0
+                    desiredHeight = 0
+                }
+                desiredVirtualId = virtualId
+            }
             closeCameraLocked()
         }
 
         val latch = CountDownLatch(1)
         var resultStatus = STATUS_ERROR
-        var opened: CameraDevice? = null
+        var openAborted = false
 
         try {
             manager.openCamera(
                 realId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
-                        opened = camera
-                        resultStatus = STATUS_OK
+                        var closeExtra = false
+                        synchronized(lock) {
+                            if (!running || activePeer == null || openAborted || desiredVirtualId != virtualId) {
+                                closeExtra = true
+                                resultStatus = STATUS_DISCONNECTED
+                            } else {
+                                cameraDevice = camera
+                                openVirtualId = virtualId
+                                resultStatus = STATUS_OK
+                            }
+                        }
+                        if (closeExtra) {
+                            runCatching { camera.close() }
+                        }
                         latch.countDown()
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
-                        camera.close()
-                        resultStatus = STATUS_DISCONNECTED
+                        var wasActive = false
+                        synchronized(lock) {
+                            openAborted = true
+                            if (cameraDevice === camera) {
+                                wasActive = true
+                                closeCameraLocked()
+                            } else {
+                                runCatching { camera.close() }
+                            }
+                            if (latch.count > 0) {
+                                resultStatus = STATUS_DISCONNECTED
+                            }
+                        }
                         latch.countDown()
-                        notifyDeviceState(virtualId, STATUS_DISCONNECTED)
+                        Log.i(TAG, "Host camera $virtualId disconnected (evicted)")
+                        if (wasActive || !isReacquire) {
+                            notifyDeviceState(virtualId, STATUS_DISCONNECTED)
+                        }
                     }
 
                     override fun onError(camera: CameraDevice, error: Int) {
-                        camera.close()
-                        resultStatus = mapCameraError(error)
+                        val mapped = mapCameraError(error)
+                        var wasActive = false
+                        synchronized(lock) {
+                            openAborted = true
+                            if (cameraDevice === camera) {
+                                wasActive = true
+                                closeCameraLocked()
+                            } else {
+                                runCatching { camera.close() }
+                            }
+                            if (latch.count > 0) {
+                                resultStatus = mapped
+                            }
+                        }
                         latch.countDown()
-                        notifyDeviceState(virtualId, resultStatus)
+                        Log.w(TAG, "Host camera $virtualId error=$error mapped=$mapped")
+                        if (wasActive || !isReacquire) {
+                            notifyDeviceState(virtualId, mapped)
+                        }
                     }
                 },
                 handler,
             )
         } catch (e: CameraAccessException) {
-            return mapAccessException(e.reason)
+            val mapped = mapAccessException(e.reason)
+            if (!isReacquire) {
+                synchronized(lock) {
+                    if (desiredVirtualId == virtualId) {
+                        desiredVirtualId = -1
+                        desiredWidth = 0
+                        desiredHeight = 0
+                    }
+                }
+            }
+            return mapped
         } catch (_: SecurityException) {
+            if (!isReacquire) {
+                synchronized(lock) {
+                    if (desiredVirtualId == virtualId) {
+                        desiredVirtualId = -1
+                        desiredWidth = 0
+                        desiredHeight = 0
+                    }
+                }
+            }
             return STATUS_DISABLED
         }
 
-        latch.await(3, TimeUnit.SECONDS)
-        if (resultStatus == STATUS_OK && opened != null) {
+        val completed = latch.await(3, TimeUnit.SECONDS)
+        if (!completed) {
             synchronized(lock) {
-                cameraDevice = opened
-                openVirtualId = virtualId
+                if (cameraDevice == null) {
+                    openAborted = true
+                    resultStatus = STATUS_ERROR
+                }
+            }
+        }
+        if (resultStatus == STATUS_OK) {
+            notifyDeviceState(virtualId, STATUS_OK)
+        } else if (!isReacquire) {
+            synchronized(lock) {
+                if (desiredVirtualId == virtualId) {
+                    desiredVirtualId = -1
+                    desiredWidth = 0
+                    desiredHeight = 0
+                }
             }
         }
         return resultStatus
     }
 
-    private fun configureSession(virtualId: Int, width: Int, height: Int): Int {
-        val device = synchronized(lock) { cameraDevice } ?: return STATUS_DISCONNECTED
-        val handler = synchronized(lock) { cameraHandler } ?: return STATUS_ERROR
+    private fun configureSession(virtualId: Int, width: Int, height: Int): Int =
+        synchronized(sessionOpLock) { configureSessionLocked(virtualId, width, height) }
 
+    private fun configureSessionLocked(virtualId: Int, width: Int, height: Int): Int {
+        val device: CameraDevice
+        val handler: Handler
         synchronized(lock) {
-            captureSession?.close()
+            val dev = cameraDevice
+            if (dev == null || openVirtualId != virtualId) {
+                return STATUS_DISCONNECTED
+            }
+            device = dev
+            handler = cameraHandler ?: return STATUS_ERROR
+            desiredVirtualId = virtualId
+            desiredWidth = width
+            desiredHeight = height
+            runCatching { captureSession?.close() }
             captureSession = null
-            imageReader?.close()
+            runCatching { imageReader?.close() }
             imageReader = null
         }
 
@@ -351,23 +509,34 @@ internal class CameraHostBridge(private val context: Context) {
                 listOf(reader.surface),
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
-                        try {
-                            synchronized(lock) {
+                        var closeStale = false
+                        synchronized(lock) {
+                            if (!running || cameraDevice !== device || openVirtualId != virtualId) {
+                                closeStale = true
+                            } else {
                                 captureSession = session
                                 imageReader = reader
                             }
+                        }
+                        if (closeStale) {
+                            runCatching { session.close() }
+                            status = STATUS_DISCONNECTED
+                            latch.countDown()
+                            return
+                        }
+                        try {
                             val req = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                                 addTarget(reader.surface)
                                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                             }
                             session.setRepeatingRequest(req.build(), null, handler)
                             status = STATUS_OK
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
                             synchronized(lock) {
                                 if (captureSession === session) captureSession = null
                                 if (imageReader === reader) imageReader = null
                             }
-                            status = STATUS_ERROR
+                            status = if (e is IllegalStateException) STATUS_DISCONNECTED else STATUS_ERROR
                         }
                         latch.countDown()
                     }
@@ -380,8 +549,22 @@ internal class CameraHostBridge(private val context: Context) {
                 handler,
             )
         } catch (e: CameraAccessException) {
-            reader.close()
+            if (e.reason == CameraAccessException.CAMERA_DISCONNECTED) {
+                synchronized(lock) {
+                    if (cameraDevice === device) closeCameraLocked()
+                }
+            }
+            runCatching { reader.close() }
             return mapAccessException(e.reason)
+        } catch (_: IllegalStateException) {
+            synchronized(lock) {
+                if (cameraDevice === device) closeCameraLocked()
+            }
+            runCatching { reader.close() }
+            return STATUS_DISCONNECTED
+        } catch (_: Exception) {
+            runCatching { reader.close() }
+            return STATUS_ERROR
         }
         latch.await(3, TimeUnit.SECONDS)
         if (status != STATUS_OK) {
@@ -391,6 +574,21 @@ internal class CameraHostBridge(private val context: Context) {
             runCatching { reader.close() }
         }
         return status
+    }
+
+    private fun tryReacquireCamera(virtualId: Int) {
+        synchronized(sessionOpLock) {
+            val (w, h) = synchronized(lock) {
+                if (!running || activePeer == null || cameraDevice != null || desiredVirtualId != virtualId) {
+                    return
+                }
+                desiredWidth to desiredHeight
+            }
+            val openStatus = openHostCameraLocked(virtualId, isReacquire = true)
+            if (openStatus == STATUS_OK && w > 0 && h > 0) {
+                configureSessionLocked(virtualId, w, h)
+            }
+        }
     }
 
     private fun copyImageToRingLocked(
