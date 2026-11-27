@@ -535,6 +535,10 @@ pub(super) fn add_camera_rules(
             ("vendor_file", "file", &["read", "open", "getattr", "map", "execute"]),
             ("same_process_hal_file", "dir", &["search", "getattr", "read", "open"]),
             ("same_process_hal_file", "file", &["read", "open", "getattr", "map", "execute"]),
+            ("servicemanager_prop", "file", &["read", "open", "getattr", "map"]),
+            ("hwservicemanager_prop", "file", &["read", "open", "getattr", "map"]),
+            ("hwbinder_device", "chr_file", &["read", "write", "open", "ioctl", "map", "getattr"]),
+            ("hwservicemanager", "binder", &["call", "transfer"]),
         ] {
             if let Some(resolved) = plan
                 .types
@@ -573,6 +577,20 @@ pub(super) fn add_camera_rules(
                 );
                 plan.rules.insert(format!("allowxperm {domain} {target} chr_file ioctl {{ 0x7704 }}"));
             }
+        }
+        if let Some(hwsm) = plan.types.get("hwservicemanager").cloned() {
+            let perms = ["call", "transfer"];
+            let rule = format!("allow {hwsm} {domain} binder {{ {} }}", perms.join(" "));
+            for permission in perms {
+                native::record(
+                    native_rules,
+                    rule.clone(),
+                    1,
+                    1,
+                    &[&hwsm, &domain, "binder", permission],
+                );
+            }
+            plan.rules.insert(rule);
         }
         if let Some(cameraserver) = plan.types.get("cameraserver").cloned() {
             for (target, class, perms) in [

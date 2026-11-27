@@ -13,7 +13,7 @@ pub mod native;
 pub mod runtime;
 mod symbols;
 
-const VERSION: u32 = 111;
+const VERSION: u32 = 112;
 
 const HOST_MLS_ATTRIBUTES: &[&str] = &[
     "mlstrustedsubject",
@@ -2342,9 +2342,17 @@ mod tests {
         inputs
             .get_mut("system/etc/selinux/plat_sepolicy.cil")
             .unwrap()
-            .push_str(" (type servicemanager) (type cameraserver) (type hal_camera_service)");
+            .push_str(" (type servicemanager) (type servicemanager_prop) (type hwservicemanager) (type hwservicemanager_prop) (type hwbinder_device) (type cameraserver) (type hal_camera_service)");
         let plan = generate("p0001", &inputs)?;
         let camera = &plan.types["ssal_camera"];
+        let sm_prop = &plan.types["servicemanager_prop"];
+        assert!(plan.rules.contains(&format!(
+            "allow {camera} {sm_prop} file {{ read open getattr map }}"
+        )));
+        let hwsm = &plan.types["hwservicemanager"];
+        assert!(plan.rules.contains(&format!(
+            "allow {camera} {hwsm} binder {{ call transfer }}"
+        )));
         let rule = format!("allow {camera} ksu unix_stream_socket {{ getattr read write shutdown }}");
         assert!(plan.rules.contains(&rule));
         let commands = &plan.native_rules[&rule];

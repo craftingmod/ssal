@@ -590,12 +590,22 @@ impl ICameraDeviceSession for SessionWrapper {
         caches_to_remove: &[BufferCache],
     ) -> BinderResult<i32> {
         let (lock, cv) = &*self.0.state;
-        let mut guard = lock.lock().unwrap();
-        for c in caches_to_remove {
-            guard.buffers.remove(&(c.streamId, c.bufferId));
-        }
+        let stream_snapshot: HashMap<i32, (u32, u32, i32)> = {
+            let mut guard = lock.lock().unwrap();
+            for c in caches_to_remove {
+                guard.buffers.remove(&(c.streamId, c.bufferId));
+            }
+            guard
+                .streams
+                .iter()
+                .map(|(&id, s)| (id, (s.width, s.height, s.format.0)))
+                .collect()
+        };
 
+        let mut imported_batch: Vec<((i32, i64), buffer::ImportedBuffer)> = Vec::new();
+        let mut pending_batch: Vec<PendingRequest> = Vec::with_capacity(requests.len());
         let mut count = 0i32;
+
         for req in requests {
             if req.frameNumber < 10 || req.frameNumber % 60 == 0 {
                 eprintln!(
@@ -631,10 +641,9 @@ impl ICameraDeviceSession for SessionWrapper {
                 if !buf.buffer.fds.is_empty() {
                     let raw_fds: Vec<i32> =
                         buf.buffer.fds.iter().map(|pfd| pfd.as_raw_fd()).collect();
-                    let (stream_w, stream_h, stream_fmt) = guard
-                        .streams
+                    let (stream_w, stream_h, stream_fmt) = stream_snapshot
                         .get(&buf.streamId)
-                        .map(|s| (s.width, s.height, s.format.0))
+                        .copied()
                         .unwrap_or((1, 1, 0));
                     match buffer::ImportedBuffer::import(
                         &raw_fds,
@@ -644,7 +653,7 @@ impl ICameraDeviceSession for SessionWrapper {
                         stream_fmt,
                     ) {
                         Ok(imported) => {
-                            guard.buffers.insert((buf.streamId, buf.bufferId), imported);
+                            imported_batch.push(((buf.streamId, buf.bufferId), imported));
                         }
                         Err(err) => {
                             eprintln!(
@@ -665,13 +674,23 @@ impl ICameraDeviceSession for SessionWrapper {
                     acquire_fence,
                 });
             }
-            guard.pending.push_back(PendingRequest {
+            pending_batch.push(PendingRequest {
                 frame_number: req.frameNumber,
                 outputs,
             });
             count += 1;
         }
-        cv.notify_all();
+
+        {
+            let mut guard = lock.lock().unwrap();
+            for (key, imported) in imported_batch {
+                guard.buffers.insert(key, imported);
+            }
+            for req in pending_batch {
+                guard.pending.push_back(req);
+            }
+            cv.notify_all();
+        }
         Ok(count)
     }
 
@@ -838,8 +857,8 @@ impl ICameraProvider for CameraProvider {
     }
 }
 
-fn serve(device: u64, context: &str) -> Result<()> {
-    ssal_binder_service::init(device, context)?;
+fn serve(device: u64, hwbinder: Option<u64>, context: &str) -> Result<()> {
+    ssal_binder_service::init_with_hwbinder(device, hwbinder, context)?;
     let provider = BnCameraProvider::new_binder(CameraProvider {
         host: HostClient::new(),
         callback: Mutex::new(None),
@@ -855,8 +874,16 @@ fn main() {
         Some("serve") if args.len() == 4 => args[2]
             .parse()
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
-            .and_then(|device| serve(device, &args[3])),
-        _ => Err("usage: ssal-virtual-camera serve <device> <context>".into()),
+            .and_then(|device| serve(device, None, &args[3])),
+        Some("serve") if args.len() == 5 => {
+            let device = args[2].parse().map_err(|e| Box::new(e) as Box<dyn std::error::Error>);
+            let hwbinder = args[4].parse().map_err(|e| Box::new(e) as Box<dyn std::error::Error>);
+            match (device, hwbinder) {
+                (Ok(d), Ok(hw)) => serve(d, Some(hw), &args[3]),
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            }
+        }
+        _ => Err("usage: ssal-virtual-camera serve <device> <context> [hwbinder-rdev]".into()),
     };
     if let Err(error) = result {
         eprintln!("ssal-virtual-camera: {error}");

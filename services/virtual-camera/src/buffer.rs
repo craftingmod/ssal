@@ -241,6 +241,7 @@ fn mapper_api() -> Option<&'static GraphicBufferMapperApi> {
             eprintln!("virtual-camera: GraphicBufferMapper singleton is null");
             return None;
         }
+        eprintln!("virtual-camera: GraphicBufferMapper initialized");
 
         let import_sym = libc::dlsym(
             lib,

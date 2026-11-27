@@ -2154,7 +2154,7 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                         (Stdio::null(), None)
                     };
                     _camera = relay_handle;
-                    let vcam = concurrent_camera::start(root, guest_binder, vcam_input)?;
+                    let vcam = concurrent_camera::start(root, guest_binder, Some(hwbinder_rdev), vcam_input)?;
                     boot_services.push(vcam);
                     boot_services.push(Service::start(
                         root,
