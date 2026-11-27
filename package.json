@@ -15,6 +15,8 @@
     "setup:windows": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/dev.ps1 setup",
     "update:windows": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/dev.ps1 update",
     "build:windows": "bun run build",
+    "aidl:check": "bun scripts/aidl-sync.ts check",
+    "aidl:sync": "bun scripts/aidl-sync.ts sync",
     "selinux:check": "bun scripts/check-selinux.ts",
     "selinux:plan": "bun scripts/plan-selinux.ts",
     "fmt:frontend": "bun fmt"

@@ -186,6 +186,14 @@ Use WSLc or Linux(manual rust/android ndk/jdk dependency required),
 bun run build
 ```
 
+### AIDL sources
+
+`aidl-lock.json` records the upstream repository, commit, package path, and Git blob IDs for the AIDL files. Frozen modules also record the API version, hash, and versioned imports. Paths under each target select the files used by that service.
+
+- `bun run aidl:check` checks the working tree and Rust binding pins offline. It reports recorded local variants and known upstream differences.
+- `bun run aidl:check --strict` also fails on those known differences. Use it to investigate an interface mismatch.
+- `bun run aidl:sync` restores changed or missing upstream files from Gitiles. It verifies all downloads before writing and retains the recorded local variants. Run `aidl:check` first if you have local AIDL edits.
+
 ## Reference
 
 * [OneLineage](https://github.com/WeWaffles/OneLineage)
