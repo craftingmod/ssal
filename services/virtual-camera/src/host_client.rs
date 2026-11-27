@@ -361,12 +361,12 @@ fn recv_packet_with_fd(sock_fd: RawFd) -> io::Result<(u8, Vec<u8>, Option<OwnedF
         iov_base: hdr.as_mut_ptr().cast(),
         iov_len: hdr.len(),
     };
-    let mut cmsg_buf = [0u8; 64];
+    let mut cmsg_buf = [0usize; 8];
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &mut iov;
     msg.msg_iovlen = 1;
     msg.msg_control = cmsg_buf.as_mut_ptr().cast();
-    msg.msg_controllen = cmsg_buf.len() as _;
+    msg.msg_controllen = std::mem::size_of_val(&cmsg_buf) as _;
 
     let n = unsafe { libc::recvmsg(sock_fd, &mut msg, libc::MSG_WAITALL) };
     if n < 0 {

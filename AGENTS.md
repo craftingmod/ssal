@@ -12,12 +12,13 @@ vendor, node_modules has huge codebase so don't read unless explicit request.
 
 ## Rule
 
-- **ALWAYS USE `gpt-6-luna` model for subagent except explicit request. DO NOT USE SUBAGENT WHEN MODEL UNAVAIABLE.**
+- (If GPT model is avaiable) **ALWAYS USE `gpt-6-luna` model for subagent except explicit request. DO NOT USE SUBAGENT WHEN MODEL UNAVAIABLE.**
 - Run WSL and WSLc commands outside of the sandbox to build.
 - Prioritize incremental runtime validation and first boot over exhaustive preemptive hardening. Avoid blocking all progress on unverified risks.
 - Cleanup work sholud be run on Luna sub-agent.
 - Erase temp userdata img like `.userdata-*.img`
 - Build `bun run build` to build.
+- Use JAVA_HOME JDK instead of agent JDK/JRE.
 
 ## Analyze log
 

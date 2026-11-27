@@ -259,7 +259,13 @@ impl CameraDeviceSession {
                 timestamp: ts_ns,
                 readoutTimestamp: ts_ns,
             });
-            let _ = self.callback.r#notify(&[shutter]);
+            let notify_res = self.callback.r#notify(&[shutter]);
+            if let Err(err) = &notify_res {
+                eprintln!(
+                    "camera {}: notify(shutter) failed frame={}: {err:?}",
+                    self.camera_id, req.frame_number
+                );
+            }
 
             let mut out_buffers = Vec::with_capacity(req.outputs.len());
             {
@@ -291,8 +297,29 @@ impl CameraDeviceSession {
                                     src_h,
                                 )
                             };
+                            if let Err(err) = &write_res {
+                                if req.frame_number < 10 || req.frame_number % 60 == 0 {
+                                    eprintln!(
+                                        "camera {}: write buffer failed frame={} stream={} buf={}: {err}",
+                                        self.camera_id, req.frame_number, buf.streamId, buf.bufferId
+                                    );
+                                }
+                            }
                             ok = write_res.is_ok();
+                        } else if req.frame_number < 10 || req.frame_number % 60 == 0 {
+                            eprintln!(
+                                "camera {}: missing cached buffer frame={} stream={} buf={}",
+                                self.camera_id, req.frame_number, buf.streamId, buf.bufferId
+                            );
                         }
+                    } else if req.frame_number < 10 || req.frame_number % 60 == 0 {
+                        eprintln!(
+                            "camera {}: no frame or stream frame={} has_frame={} stream={}",
+                            self.camera_id,
+                            req.frame_number,
+                            frame_bytes.is_some(),
+                            buf.streamId
+                        );
                     }
                     out_buffers.push(StreamBuffer {
                         streamId: buf.streamId,
@@ -344,7 +371,23 @@ impl CameraDeviceSession {
                 partialResult: 1,
                 physicalCameraMetadata: Vec::new(),
             };
-            let _ = self.callback.r#processCaptureResult(&[result]);
+            let out_summary: Vec<(i32, i64, i32)> = result
+                .outputBuffers
+                .iter()
+                .map(|b| (b.streamId, b.bufferId, b.status.0))
+                .collect();
+            let cb_res = self.callback.r#processCaptureResult(&[result]);
+            if let Err(err) = &cb_res {
+                eprintln!(
+                    "camera {}: processCaptureResult failed frame={} bufs={out_summary:?}: {err:?}",
+                    self.camera_id, req.frame_number
+                );
+            } else if req.frame_number < 10 || req.frame_number % 60 == 0 {
+                eprintln!(
+                    "camera {}: processCaptureResult ok frame={} bufs={out_summary:?}",
+                    self.camera_id, req.frame_number
+                );
+            }
         }
     }
 }
@@ -526,6 +569,19 @@ impl ICameraDeviceSession for SessionWrapper {
 
         let mut count = 0i32;
         for req in requests {
+            if req.frameNumber < 10 || req.frameNumber % 60 == 0 {
+                eprintln!(
+                    "camera {}: processCaptureRequest frame={} outputs={} fmq_settings={} settings={} input_stream={} phys={} caches_to_remove={}",
+                    self.0.camera_id,
+                    req.frameNumber,
+                    req.outputBuffers.len(),
+                    req.fmqSettingsSize,
+                    req.settings.metadata.len(),
+                    req.inputBuffer.streamId,
+                    req.physicalCameraSettings.len(),
+                    caches_to_remove.len()
+                );
+            }
             if req.fmqSettingsSize > 0 {
                 let mut fmq = self.0.req_fmq.lock().unwrap();
                 let mut drain = vec![0i8; req.fmqSettingsSize as usize];
@@ -533,6 +589,17 @@ impl ICameraDeviceSession for SessionWrapper {
             }
             let mut outputs = Vec::with_capacity(req.outputBuffers.len());
             for buf in &req.outputBuffers {
+                if req.frameNumber < 10 || req.frameNumber % 60 == 0 {
+                    eprintln!(
+                        "camera {}: enqueue frame={} stream={} buf={} fds={} ints={}",
+                        self.0.camera_id,
+                        req.frameNumber,
+                        buf.streamId,
+                        buf.bufferId,
+                        buf.buffer.fds.len(),
+                        buf.buffer.ints.len()
+                    );
+                }
                 if !buf.buffer.fds.is_empty() {
                     let mut owned = Vec::with_capacity(buf.buffer.fds.len());
                     for pfd in &buf.buffer.fds {

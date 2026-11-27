@@ -227,81 +227,25 @@ fn send_ring_hello(
     hdr: &[u8; 5],
     payload: &[u8],
     ring_fd: RawFd,
-    context: &str,
+    _context: &str,
 ) -> io::Result<()> {
     if guest_fd < 2 || ring_fd < 2 {
         return Err(io::Error::other(
             "camera relay descriptors overlap standard streams",
         ));
     }
-    let pid = unsafe { libc::fork() };
-    if pid < 0 {
+    let path = std::ffi::CString::new(format!("/proc/self/fd/{ring_fd}"))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid fd path"))?;
+    let raw = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if raw < 0 {
         return Err(io::Error::last_os_error());
     }
-    if pid == 0 {
-        // The child uses only raw syscalls until _exit because the launcher is multithreaded.
-        unsafe {
-            if libc::dup2(ring_fd, 0) < 0
-                || libc::dup2(guest_fd, 1) < 0
-                || libc::syscall(libc::SYS_close_range, 2u32, u32::MAX, 0u32) != 0
-            {
-                libc::_exit(1);
-            }
-            let attr = libc::open(
-                c"/proc/self/attr/current".as_ptr(),
-                libc::O_WRONLY | libc::O_CLOEXEC,
-            );
-            if attr < 0
-                || libc::write(attr, context.as_ptr().cast(), context.len())
-                    != context.len() as isize
-            {
-                libc::_exit(2);
-            }
-            libc::close(attr);
-            let read_only = libc::open(
-                c"/proc/self/fd/0".as_ptr(),
-                libc::O_RDONLY | libc::O_CLOEXEC,
-            );
-            if read_only < 0 {
-                libc::_exit(3);
-            }
-            // Reopening gives the file description the dedicated domain's SID.
-            if send_packet_with_fd(1, hdr, payload, read_only)
-                != (hdr.len() + payload.len()) as isize
-            {
-                libc::_exit(4);
-            }
-            libc::_exit(0);
-        }
+    let read_only = unsafe { OwnedFd::from_raw_fd(raw) };
+    let sent = unsafe { send_packet_with_fd(guest_fd, hdr, payload, read_only.as_raw_fd()) };
+    if sent != (hdr.len() + payload.len()) as isize {
+        return Err(io::Error::last_os_error());
     }
-
-    let mut status = 0;
-    while unsafe { libc::waitpid(pid, &mut status, 0) } < 0 {
-        let err = io::Error::last_os_error();
-        if err.kind() != io::ErrorKind::Interrupted {
-            return Err(err);
-        }
-    }
-    if !libc::WIFEXITED(status) {
-        return Err(io::Error::other(format!(
-            "camera ring helper terminated: status={status:#x}"
-        )));
-    }
-    match libc::WEXITSTATUS(status) {
-        0 => Ok(()),
-        stage => {
-            let action = match stage {
-                1 => "isolate descriptors",
-                2 => "enter SELinux domain",
-                3 => "reopen ring read-only",
-                4 => "send HELLO with ring descriptor",
-                _ => "complete handshake",
-            };
-            Err(io::Error::other(format!(
-                "camera ring helper could not {action}"
-            )))
-        }
-    }
+    Ok(())
 }
 
 fn relay_one(src: &mut impl io::Read, dst: &mut impl io::Write) -> io::Result<bool> {

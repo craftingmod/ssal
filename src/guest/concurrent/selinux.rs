@@ -302,7 +302,12 @@ pub(super) fn add_sensors_rules(
             ("ashmem_device", "chr_file", &["read", "write", "map", "getattr", "ioctl"]),
             ("ashmem_libcutils_device", "chr_file", &["read", "write", "map", "getattr", "ioctl"]),
         ] {
-            if let Some(resolved) = plan.types.get(target).cloned() {
+            if let Some(resolved) = plan
+                .types
+                .get(target)
+                .or_else(|| plan.attributes.get(target))
+                .cloned()
+            {
                 extra.push((resolved, class, perms));
             }
         }
@@ -457,6 +462,15 @@ pub(super) fn add_camera_rules(
         &["cameraserver"],
     )?;
     if let Some(domain) = plan.types.get("ssal_camera").cloned() {
+        let mls_rule = format!("typeattribute {domain} mlstrustedsubject");
+        native::record(
+            native_rules,
+            mls_rule.clone(),
+            5,
+            0,
+            &[&domain, "mlstrustedsubject"],
+        );
+        plan.rules.insert(mls_rule);
         let ring = declare_private_type(plan, native_rules, "ssal_camera_ring")?;
         plan.domains.insert(ring.clone());
         for (source, target, class, permissions) in [
@@ -477,12 +491,40 @@ pub(super) fn add_camera_rules(
             }
             plan.rules.insert(rule);
         }
+        for (target, class, permissions) in [
+            ("appdomain", "fd", &["use"][..]),
+            ("appdomain_tmpfs", "file", &["open", "read"][..]),
+        ] {
+            if let Some(resolved) = plan
+                .types
+                .get(target)
+                .or_else(|| plan.attributes.get(target))
+                .cloned()
+            {
+                let rule = format!("allow {ring} {resolved} {class} {{ {} }}", permissions.join(" "));
+                for permission in permissions {
+                    native::record(
+                        native_rules,
+                        rule.clone(),
+                        1,
+                        1,
+                        &[&ring, &resolved, class, permission],
+                    );
+                }
+                plan.rules.insert(rule);
+            }
+        }
         let mut extra: Vec<(String, &'static str, &'static [&'static str])> = vec![
             ("ksu".into(), "unix_stream_socket", &["getattr", "read", "write", "shutdown"]),
             ("tmpfs".into(), "file", &["read", "write", "map", "getattr"]),
+            ("appdomain_tmpfs".into(), "file", &["read", "map", "getattr"]),
+            ("untrusted_app_tmpfs".into(), "file", &["read", "map", "getattr"]),
         ];
         for (target, class, perms) in [
             ("cameraserver", "fd", &["use"][..]),
+            ("surfaceflinger", "fd", &["use"][..]),
+            ("hal_graphics_composer_default", "fd", &["use"][..]),
+            ("system_server", "fd", &["use"][..]),
             ("appdomain", "fd", &["use"][..]),
             ("appdomain_tmpfs", "file", &["read", "map", "getattr"][..]),
             ("ashmem_device", "chr_file", &["read", "write", "map", "getattr", "ioctl"]),
@@ -494,7 +536,12 @@ pub(super) fn add_camera_rules(
             ("same_process_hal_file", "dir", &["search", "getattr", "read", "open"]),
             ("same_process_hal_file", "file", &["read", "open", "getattr", "map", "execute"]),
         ] {
-            if let Some(resolved) = plan.types.get(target).cloned() {
+            if let Some(resolved) = plan
+                .types
+                .get(target)
+                .or_else(|| plan.attributes.get(target))
+                .cloned()
+            {
                 extra.push((resolved, class, perms));
             }
         }
@@ -528,12 +575,13 @@ pub(super) fn add_camera_rules(
             }
         }
         if let Some(cameraserver) = plan.types.get("cameraserver").cloned() {
-            for (class, perms) in [
-                ("binder", &["call", "transfer"][..]),
-                ("fd", &["use"][..]),
+            for (target, class, perms) in [
+                (domain.as_str(), "binder", &["call", "transfer"][..]),
+                (domain.as_str(), "fd", &["use"][..]),
+                ("tmpfs", "file", &["read", "write", "map", "getattr"][..]),
             ] {
                 let rule = format!(
-                    "allow {cameraserver} {domain} {class} {{ {} }}",
+                    "allow {cameraserver} {target} {class} {{ {} }}",
                     perms.join(" ")
                 );
                 for permission in perms {
@@ -542,7 +590,7 @@ pub(super) fn add_camera_rules(
                         rule.clone(),
                         1,
                         1,
-                        &[&cameraserver, &domain, class, permission],
+                        &[&cameraserver, target, class, permission],
                     );
                 }
                 plan.rules.insert(rule);

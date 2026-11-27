@@ -315,11 +315,31 @@ internal class CameraHostBridge(private val context: Context) {
 
         val reader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 3)
         reader.setOnImageAvailableListener({ r ->
-            val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+            var payloadToSend: ByteArray? = null
+            var peerToSend: LocalSocket? = null
             try {
-                publishImage(virtualId, image)
-            } finally {
-                image.close()
+                synchronized(lock) {
+                    if (imageReader !== r) return@setOnImageAvailableListener
+                    val peer = activePeer ?: return@setOnImageAvailableListener
+                    val addr = ringAddr
+                    if (addr == 0L) return@setOnImageAvailableListener
+                    val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                    try {
+                        payloadToSend = copyImageToRingLocked(virtualId, addr, image)
+                        if (payloadToSend != null) peerToSend = peer
+                    } finally {
+                        runCatching { image.close() }
+                    }
+                }
+            } catch (_: IllegalStateException) {
+                return@setOnImageAvailableListener
+            } catch (_: Exception) {
+                return@setOnImageAvailableListener
+            }
+            val payload = payloadToSend
+            val peer = peerToSend
+            if (payload != null && peer != null) {
+                runCatching { sendPacket(peer, MSG_FRAME_READY, payload) }
             }
         }, handler)
 
@@ -332,17 +352,21 @@ internal class CameraHostBridge(private val context: Context) {
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
                         try {
+                            synchronized(lock) {
+                                captureSession = session
+                                imageReader = reader
+                            }
                             val req = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                                 addTarget(reader.surface)
                                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                             }
                             session.setRepeatingRequest(req.build(), null, handler)
-                            synchronized(lock) {
-                                captureSession = session
-                                imageReader = reader
-                            }
                             status = STATUS_OK
                         } catch (_: Exception) {
+                            synchronized(lock) {
+                                if (captureSession === session) captureSession = null
+                                if (imageReader === reader) imageReader = null
+                            }
                             status = STATUS_ERROR
                         }
                         latch.countDown()
@@ -360,27 +384,29 @@ internal class CameraHostBridge(private val context: Context) {
             return mapAccessException(e.reason)
         }
         latch.await(3, TimeUnit.SECONDS)
-        if (status != STATUS_OK) reader.close()
+        if (status != STATUS_OK) {
+            synchronized(lock) {
+                if (imageReader === reader) imageReader = null
+            }
+            runCatching { reader.close() }
+        }
         return status
     }
 
-    private fun publishImage(virtualId: Int, image: android.media.Image) {
-        val peer: LocalSocket
-        val addr: Long
-        val slotIdx: Int
-        synchronized(lock) {
-            peer = activePeer ?: return
-            addr = ringAddr
-            if (addr == 0L) return
-            slotIdx = nextSlot
-            nextSlot = (nextSlot + 1) % SLOT_COUNT
-        }
+    private fun copyImageToRingLocked(
+        virtualId: Int,
+        addr: Long,
+        image: android.media.Image,
+    ): ByteArray? {
         val w = image.width
         val h = image.height
         val need = w * h * 3 / 2
-        if (need > SLOT_BYTES) return
+        if (need > SLOT_BYTES) return null
         val planes = image.planes
-        if (planes.size < 3) return
+        if (planes.size < 3) return null
+
+        val slotIdx = nextSlot
+        nextSlot = (nextSlot + 1) % SLOT_COUNT
 
         val ok = nativeWriteI420Slot(
             addr,
@@ -390,7 +416,7 @@ internal class CameraHostBridge(private val context: Context) {
             planes[2].buffer, planes[2].rowStride, planes[2].pixelStride,
             w, h,
         )
-        if (!ok) return
+        if (!ok) return null
 
         val seq = frameSeq.incrementAndGet()
         val payload = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
@@ -400,7 +426,7 @@ internal class CameraHostBridge(private val context: Context) {
         payload.putInt(h)
         payload.putLong(image.timestamp)
         payload.putLong(seq)
-        runCatching { sendPacket(peer, MSG_FRAME_READY, payload.array()) }
+        return payload.array()
     }
 
     private fun notifyDeviceState(virtualId: Int, status: Int) {

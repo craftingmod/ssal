@@ -131,6 +131,8 @@ pub(in crate::guest) fn apply_surfaceflinger_graphics_access(
     for domain in [
         "bootanim",
         "mediaswcodec",
+        "cameraserver",
+        "ssal_camera",
         "zygote",
         "system_server",
         "system_app",
@@ -464,6 +466,8 @@ pub(in crate::guest) fn apply_graphics_allocator_access(
         "surfaceflinger",
         "bootanim",
         "mediaswcodec",
+        "cameraserver",
+        "ssal_camera",
         "system_server",
         "system_app",
         "platform_app",
