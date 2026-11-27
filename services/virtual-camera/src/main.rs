@@ -137,27 +137,29 @@ fn monotonic_ns() -> i64 {
         .saturating_add(ts.tv_nsec)
 }
 
-struct CachedBuffer {
-    fds: Vec<OwnedFd>,
-    ints: Vec<i32>,
-}
-
 #[derive(Clone)]
 struct StreamInfo {
     id: i32,
     width: u32,
     height: u32,
     format: PixelFormat,
+    buffer_size: usize,
+}
+
+struct PendingOutput {
+    stream_id: i32,
+    buffer_id: i64,
+    acquire_fence: Option<OwnedFd>,
 }
 
 struct PendingRequest {
     frame_number: i32,
-    outputs: Vec<StreamBuffer>,
+    outputs: Vec<PendingOutput>,
 }
 
 struct SessionState {
     streams: HashMap<i32, StreamInfo>,
-    buffers: HashMap<(i32, i64), CachedBuffer>,
+    buffers: HashMap<(i32, i64), buffer::ImportedBuffer>,
     pending: VecDeque<PendingRequest>,
     closed: bool,
 }
@@ -287,55 +289,37 @@ impl CameraDeviceSession {
             {
                 let (lock, _) = &*self.state;
                 let guard = lock.lock().unwrap();
-                for buf in req.outputs {
+                for out in req.outputs {
                     let mut ok = false;
+                    let mut release_fence: Option<OwnedFd> = None;
                     if let (Some(bytes), Some(stream)) =
-                        (frame_bytes.as_deref(), guard.streams.get(&buf.streamId))
+                        (frame_bytes.as_deref(), guard.streams.get(&out.stream_id))
                     {
-                        if let Some(cached) = guard.buffers.get(&(buf.streamId, buf.bufferId)) {
-                            let raw_fds: Vec<i32> =
-                                cached.fds.iter().map(|fd| fd.as_raw_fd()).collect();
-                            let write_res = if stream.format == PixelFormat::BLOB {
-                                buffer::write_jpeg_to_stream_buffer(
-                                    &raw_fds,
-                                    bytes,
-                                    src_w,
-                                    src_h,
-                                )
-                            } else if stream.format.0 == 1 || stream.format.0 == 2 {
-                                buffer::write_rgba_to_stream_buffer(
-                                    &raw_fds,
-                                    &cached.ints,
-                                    stream.width,
-                                    stream.height,
-                                    bytes,
-                                    src_w,
-                                    src_h,
-                                )
-                            } else {
-                                buffer::write_yuv_to_stream_buffer(
-                                    &raw_fds,
-                                    &cached.ints,
-                                    stream.width,
-                                    stream.height,
-                                    bytes,
-                                    src_w,
-                                    src_h,
-                                )
-                            };
-                            if let Err(err) = &write_res {
-                                if req.frame_number < 10 || req.frame_number % 60 == 0 {
-                                    eprintln!(
-                                        "camera {}: write buffer failed frame={} stream={} buf={}: {err}",
-                                        self.camera_id, req.frame_number, buf.streamId, buf.bufferId
-                                    );
+                        if let Some(imported) = guard.buffers.get(&(out.stream_id, out.buffer_id)) {
+                            match imported.write_i420(
+                                bytes,
+                                src_w,
+                                src_h,
+                                stream.buffer_size,
+                                out.acquire_fence,
+                            ) {
+                                Ok(fence_opt) => {
+                                    ok = true;
+                                    release_fence = fence_opt;
+                                }
+                                Err(err) => {
+                                    if req.frame_number < 10 || req.frame_number % 60 == 0 {
+                                        eprintln!(
+                                            "camera {}: write buffer failed frame={} stream={} buf={}: {err}",
+                                            self.camera_id, req.frame_number, out.stream_id, out.buffer_id
+                                        );
+                                    }
                                 }
                             }
-                            ok = write_res.is_ok();
                         } else if req.frame_number < 10 || req.frame_number % 60 == 0 {
                             eprintln!(
                                 "camera {}: missing cached buffer frame={} stream={} buf={}",
-                                self.camera_id, req.frame_number, buf.streamId, buf.bufferId
+                                self.camera_id, req.frame_number, out.stream_id, out.buffer_id
                             );
                         }
                     } else if req.frame_number < 10 || req.frame_number % 60 == 0 {
@@ -344,12 +328,12 @@ impl CameraDeviceSession {
                             self.camera_id,
                             req.frame_number,
                             frame_bytes.is_some(),
-                            buf.streamId
+                            out.stream_id
                         );
                     }
                     out_buffers.push(StreamBuffer {
-                        streamId: buf.streamId,
-                        bufferId: buf.bufferId,
+                        streamId: out.stream_id,
+                        bufferId: out.buffer_id,
                         buffer: NativeHandle {
                             fds: Vec::new(),
                             ints: Vec::new(),
@@ -364,7 +348,7 @@ impl CameraDeviceSession {
                             ints: Vec::new(),
                         },
                         releaseFence: NativeHandle {
-                            fds: Vec::new(),
+                            fds: release_fence.map(ParcelFileDescriptor::new).into_iter().collect(),
                             ints: Vec::new(),
                         },
                     });
@@ -479,6 +463,7 @@ impl ICameraDeviceSession for SessionWrapper {
                         width: s.width.max(1) as u32,
                         height: s.height.max(1) as u32,
                         format: override_fmt,
+                        buffer_size: s.bufferSize.max(0) as usize,
                     },
                 );
                 hal_streams.push(HalStream {
@@ -533,8 +518,8 @@ impl ICameraDeviceSession for SessionWrapper {
                 .outputs
                 .into_iter()
                 .map(|b| StreamBuffer {
-                    streamId: b.streamId,
-                    bufferId: b.bufferId,
+                    streamId: b.stream_id,
+                    bufferId: b.buffer_id,
                     buffer: NativeHandle {
                         fds: Vec::new(),
                         ints: Vec::new(),
@@ -644,36 +629,40 @@ impl ICameraDeviceSession for SessionWrapper {
                     );
                 }
                 if !buf.buffer.fds.is_empty() {
-                    let mut owned = Vec::with_capacity(buf.buffer.fds.len());
-                    for pfd in &buf.buffer.fds {
-                        if let Ok(d) = dup_fd(pfd.as_raw_fd()) {
-                            owned.push(d);
+                    let raw_fds: Vec<i32> =
+                        buf.buffer.fds.iter().map(|pfd| pfd.as_raw_fd()).collect();
+                    let (stream_w, stream_h, stream_fmt) = guard
+                        .streams
+                        .get(&buf.streamId)
+                        .map(|s| (s.width, s.height, s.format.0))
+                        .unwrap_or((1, 1, 0));
+                    match buffer::ImportedBuffer::import(
+                        &raw_fds,
+                        &buf.buffer.ints,
+                        stream_w,
+                        stream_h,
+                        stream_fmt,
+                    ) {
+                        Ok(imported) => {
+                            guard.buffers.insert((buf.streamId, buf.bufferId), imported);
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "camera {}: import buffer failed stream={} buf={}: {err}",
+                                self.0.camera_id, buf.streamId, buf.bufferId
+                            );
                         }
                     }
-                    guard.buffers.insert(
-                        (buf.streamId, buf.bufferId),
-                        CachedBuffer {
-                            fds: owned,
-                            ints: buf.buffer.ints.clone(),
-                        },
-                    );
                 }
-                outputs.push(StreamBuffer {
-                    streamId: buf.streamId,
-                    bufferId: buf.bufferId,
-                    buffer: NativeHandle {
-                        fds: Vec::new(),
-                        ints: Vec::new(),
-                    },
-                    status: BufferStatus::OK,
-                    acquireFence: NativeHandle {
-                        fds: Vec::new(),
-                        ints: Vec::new(),
-                    },
-                    releaseFence: NativeHandle {
-                        fds: Vec::new(),
-                        ints: Vec::new(),
-                    },
+                let acquire_fence = buf
+                    .acquireFence
+                    .fds
+                    .first()
+                    .and_then(|pfd| dup_fd(pfd.as_raw_fd()).ok());
+                outputs.push(PendingOutput {
+                    stream_id: buf.streamId,
+                    buffer_id: buf.bufferId,
+                    acquire_fence,
                 });
             }
             guard.pending.push_back(PendingRequest {
