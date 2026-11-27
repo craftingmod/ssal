@@ -156,6 +156,7 @@ struct PendingOutput {
 
 struct PendingRequest {
     frame_number: i32,
+    jpeg_orientation: i32,
     outputs: Vec<PendingOutput>,
 }
 
@@ -163,6 +164,7 @@ struct SessionState {
     streams: HashMap<i32, StreamInfo>,
     buffers: HashMap<(i32, i64), buffer::ImportedBuffer>,
     pending: VecDeque<PendingRequest>,
+    last_jpeg_orientation: i32,
     in_flight: bool,
     closed: bool,
 }
@@ -178,6 +180,7 @@ struct CameraDeviceSession {
     res_desc: FmqDescriptor,
     state: Arc<(Mutex<SessionState>, Condvar)>,
     stop: Arc<AtomicBool>,
+    jpeg_configured: AtomicBool,
 }
 
 impl Interface for CameraDeviceSession {}
@@ -205,6 +208,7 @@ impl CameraDeviceSession {
                 streams: HashMap::new(),
                 buffers: HashMap::new(),
                 pending: VecDeque::new(),
+                last_jpeg_orientation: 0,
                 in_flight: false,
                 closed: false,
             }),
@@ -222,6 +226,7 @@ impl CameraDeviceSession {
             res_desc,
             state: Arc::clone(&state),
             stop: Arc::clone(&stop),
+            jpeg_configured: AtomicBool::new(false),
         });
 
         let worker_session = Arc::clone(&session);
@@ -365,19 +370,48 @@ impl CameraDeviceSession {
                 continue;
             };
 
-            let frame_opt = self.host.wait_frame_copy(
+            let frame_opt = self.host.wait_frame(
                 self.camera_id,
                 last_seq,
                 Duration::from_millis(250),
             );
-            let (raw_ts_ns, src_w, src_h, frame_bytes) = if let Some((meta, bytes)) = frame_opt {
-                last_seq = meta.seq;
-                (meta.timestamp_ns, meta.width, meta.height, Some(bytes))
+            let raw_ts_ns = if let Some(ref frame) = frame_opt {
+                last_seq = frame.meta.seq;
+                frame.meta.timestamp_ns
             } else {
-                (monotonic_ns(), 0, 0, None)
+                monotonic_ns()
             };
             let ts_ns = raw_ts_ns.max(last_ts_ns.saturating_add(1));
             last_ts_ns = ts_ns;
+
+            let wants_blob = self.jpeg_configured.load(Ordering::Relaxed) && {
+                let (lock, _) = &*self.state;
+                let guard = lock.lock().unwrap();
+                req.outputs.iter().any(|out| {
+                    guard
+                        .streams
+                        .get(&out.stream_id)
+                        .is_some_and(|s| s.format == PixelFormat::BLOB)
+                })
+            };
+            let host_jpeg = if wants_blob {
+                let jpeg = self.host.capture_jpeg(
+                    self.camera_id,
+                    self.session_id,
+                    req.jpeg_orientation,
+                    Duration::from_millis(2500),
+                );
+                eprintln!(
+                    "camera {}: capture_jpeg frame={} orient={} ok={}",
+                    self.camera_id,
+                    req.frame_number,
+                    req.jpeg_orientation,
+                    jpeg.is_some()
+                );
+                jpeg
+            } else {
+                None
+            };
 
             let shutter = NotifyMsg::Shutter(ShutterMsg {
                 frameNumber: req.frame_number,
@@ -399,17 +433,48 @@ impl CameraDeviceSession {
                 for out in req.outputs {
                     let mut ok = false;
                     let mut release_fence: Option<OwnedFd> = None;
-                    if let (Some(bytes), Some(stream)) =
-                        (frame_bytes.as_deref(), guard.streams.get(&out.stream_id))
-                    {
+                    if let Some(stream) = guard.streams.get(&out.stream_id) {
                         if let Some(imported) = guard.buffers.get(&(out.stream_id, out.buffer_id)) {
-                            match imported.write_i420(
-                                bytes,
-                                src_w,
-                                src_h,
-                                stream.buffer_size,
-                                out.acquire_fence,
-                            ) {
+                            let write_res = if stream.format == PixelFormat::BLOB {
+                                if let Some(ref jpeg) = host_jpeg {
+                                    imported.write_jpeg_bytes(
+                                        jpeg.as_bytes(),
+                                        stream.buffer_size,
+                                        out.acquire_fence,
+                                    )
+                                } else if let Some(ref frame) = frame_opt {
+                                    imported.write_i420(
+                                        frame.as_bytes(),
+                                        frame.meta.width,
+                                        frame.meta.height,
+                                        stream.width,
+                                        stream.height,
+                                        stream.buffer_size,
+                                        out.acquire_fence,
+                                    )
+                                } else {
+                                    Err(std::io::Error::new(
+                                        std::io::ErrorKind::TimedOut,
+                                        "no JPEG or YUV frame available",
+                                    ))
+                                }
+                            } else if let Some(ref frame) = frame_opt {
+                                imported.write_i420(
+                                    frame.as_bytes(),
+                                    frame.meta.width,
+                                    frame.meta.height,
+                                    stream.width,
+                                    stream.height,
+                                    stream.buffer_size,
+                                    out.acquire_fence,
+                                )
+                            } else {
+                                Err(std::io::Error::new(
+                                    std::io::ErrorKind::TimedOut,
+                                    "no YUV frame available",
+                                ))
+                            };
+                            match write_res {
                                 Ok(fence_opt) => {
                                     ok = true;
                                     release_fence = fence_opt;
@@ -431,11 +496,8 @@ impl CameraDeviceSession {
                         }
                     } else if req.frame_number < 10 || req.frame_number % 60 == 0 {
                         eprintln!(
-                            "camera {}: no frame or stream frame={} has_frame={} stream={}",
-                            self.camera_id,
-                            req.frame_number,
-                            frame_bytes.is_some(),
-                            out.stream_id
+                            "camera {}: missing stream frame={} stream={}",
+                            self.camera_id, req.frame_number, out.stream_id
                         );
                     }
                     out_buffers.push(StreamBuffer {
@@ -540,6 +602,9 @@ impl ICameraDeviceSession for SessionWrapper {
         let mut target_w = 1280u32;
         let mut target_h = 720u32;
         let mut best_area = 0u64;
+        let mut jpeg_w = 0u32;
+        let mut jpeg_h = 0u32;
+        let mut best_jpeg_area = 0u64;
 
         {
             let (lock, _) = &*self.0.state;
@@ -564,6 +629,15 @@ impl ICameraDeviceSession for SessionWrapper {
                         target_w = w;
                         target_h = h;
                         best_area = area;
+                    }
+                } else {
+                    let w = s.width.max(16) as u32;
+                    let h = s.height.max(16) as u32;
+                    let area = (w as u64) * (h as u64);
+                    if area > best_jpeg_area {
+                        jpeg_w = w;
+                        jpeg_h = h;
+                        best_jpeg_area = area;
                     }
                 }
                 eprintln!(
@@ -598,12 +672,17 @@ impl ICameraDeviceSession for SessionWrapper {
             }
         }
 
+        self.0
+            .jpeg_configured
+            .store(jpeg_w > 0 && jpeg_h > 0, Ordering::Relaxed);
         match self.0.host.configure(
             self.0.camera_id,
             self.0.session_id,
             target_w,
             target_h,
             30,
+            jpeg_w,
+            jpeg_h,
         ) {
             Ok(status) if status != STATUS_OK => {
                 return Err(cam_err(map_host_status(status)));
@@ -665,16 +744,17 @@ impl ICameraDeviceSession for SessionWrapper {
         caches_to_remove: &[BufferCache],
     ) -> BinderResult<i32> {
         let (lock, cv) = &*self.0.state;
-        let stream_snapshot: HashMap<i32, (u32, u32, i32)> = {
+        let (stream_snapshot, mut current_jpeg_orientation): (HashMap<i32, (u32, u32, i32)>, i32) = {
             let mut guard = lock.lock().unwrap();
             for c in caches_to_remove {
                 guard.buffers.remove(&(c.streamId, c.bufferId));
             }
-            guard
+            let map = guard
                 .streams
                 .iter()
                 .map(|(&id, s)| (id, (s.width, s.height, s.format.0)))
-                .collect()
+                .collect();
+            (map, guard.last_jpeg_orientation)
         };
 
         let mut imported_batch: Vec<((i32, i64), buffer::ImportedBuffer)> = Vec::new();
@@ -697,8 +777,24 @@ impl ICameraDeviceSession for SessionWrapper {
             }
             if req.fmqSettingsSize > 0 {
                 let mut fmq = self.0.req_fmq.lock().unwrap();
-                let mut drain = vec![0i8; req.fmqSettingsSize as usize];
-                let _ = fmq.read(&mut drain);
+                let mut settings_buf = vec![0i8; req.fmqSettingsSize as usize];
+                if fmq.read(&mut settings_buf).is_ok() {
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(
+                            settings_buf.as_ptr().cast::<u8>(),
+                            settings_buf.len(),
+                        )
+                    };
+                    if let Some(orient) = metadata::find_i32_tag(bytes, metadata::TAG_JPEG_ORIENTATION) {
+                        current_jpeg_orientation = orient;
+                    }
+                }
+            } else if !req.settings.metadata.is_empty() {
+                if let Some(orient) =
+                    metadata::find_i32_tag(&req.settings.metadata, metadata::TAG_JPEG_ORIENTATION)
+                {
+                    current_jpeg_orientation = orient;
+                }
             }
             let mut outputs = Vec::with_capacity(req.outputBuffers.len());
             for buf in &req.outputBuffers {
@@ -751,6 +847,7 @@ impl ICameraDeviceSession for SessionWrapper {
             }
             pending_batch.push(PendingRequest {
                 frame_number: req.frameNumber,
+                jpeg_orientation: current_jpeg_orientation,
                 outputs,
             });
             count += 1;
@@ -758,6 +855,7 @@ impl ICameraDeviceSession for SessionWrapper {
 
         {
             let mut guard = lock.lock().unwrap();
+            guard.last_jpeg_orientation = current_jpeg_orientation;
             for (key, imported) in imported_batch {
                 guard.buffers.insert(key, imported);
             }
@@ -789,6 +887,7 @@ impl ICameraDeviceSession for SessionWrapper {
 struct CameraDevice {
     camera_id: u32,
     host: Arc<HostClient>,
+    used_fallback: Arc<AtomicBool>,
 }
 
 impl Interface for CameraDevice {}
@@ -796,10 +895,46 @@ impl Interface for CameraDevice {}
 impl ICameraDevice for CameraDevice {
     fn r#getCameraCharacteristics(&self) -> BinderResult<CameraMetadata> {
         let facing_front = self.camera_id == 1;
-        let orientation = if facing_front { 270 } else { 90 };
-        Ok(CameraMetadata {
-            metadata: metadata::build_static_characteristics(facing_front, orientation),
-        })
+        let default_orient = if facing_front { 270 } else { 90 };
+        let meta = if let Some(hello) = self.host.hello_info() {
+            if let Some(Some(profile)) = hello.profiles.get(self.camera_id as usize) {
+                eprintln!(
+                    "camera {}: characteristics from host profile active={}x{} yuv={} jpeg={} max_jpeg={}",
+                    self.camera_id,
+                    profile.active_w,
+                    profile.active_h,
+                    profile.yuv_sizes.len(),
+                    profile.jpeg_sizes.len(),
+                    hello.jpeg_max_size
+                );
+                metadata::build_static_characteristics_for_profile(&metadata::StaticCameraProfile {
+                    facing_front,
+                    orientation: profile.orientation,
+                    active_w: profile.active_w,
+                    active_h: profile.active_h,
+                    phys_w_mm: profile.phys_w_mm,
+                    phys_h_mm: profile.phys_h_mm,
+                    yuv_sizes: &profile.yuv_sizes,
+                    jpeg_sizes: &profile.jpeg_sizes,
+                    jpeg_max_size: hello.jpeg_max_size as i32,
+                })
+            } else {
+                self.used_fallback.store(true, Ordering::Relaxed);
+                eprintln!(
+                    "camera {}: characteristics fallback (missing host profile)",
+                    self.camera_id
+                );
+                metadata::build_static_characteristics(facing_front, default_orient)
+            }
+        } else {
+            self.used_fallback.store(true, Ordering::Relaxed);
+            eprintln!(
+                "camera {}: characteristics fallback (host not connected yet)",
+                self.camera_id
+            );
+            metadata::build_static_characteristics(facing_front, default_orient)
+        };
+        Ok(CameraMetadata { metadata: meta })
     }
 
     fn r#getPhysicalCameraCharacteristics(
@@ -872,7 +1007,9 @@ impl ICameraDevice for CameraDevice {
 
 struct CameraProvider {
     host: Arc<HostClient>,
-    callback: Mutex<Option<Strong<dyn ICameraProviderCallback>>>,
+    callback: Arc<Mutex<Option<Strong<dyn ICameraProviderCallback>>>>,
+    used_fallback: Arc<AtomicBool>,
+    watcher_started: AtomicBool,
 }
 
 impl Interface for CameraProvider {}
@@ -888,6 +1025,32 @@ impl ICameraProvider for CameraProvider {
             "device@1.1/internal/1",
             CameraDeviceStatus::PRESENT,
         );
+        if !self.watcher_started.swap(true, Ordering::Relaxed) {
+            let host = Arc::clone(&self.host);
+            let cb_slot = Arc::clone(&self.callback);
+            let used_fallback = Arc::clone(&self.used_fallback);
+            let _ = thread::Builder::new()
+                .name("vcam-hello-watch".into())
+                .spawn(move || {
+                    loop {
+                        thread::sleep(Duration::from_secs(1));
+                        if let Some(hello) = host.hello_info() {
+                            if hello.profiles[0].is_some() || hello.profiles[1].is_some() {
+                                if used_fallback.swap(false, Ordering::Relaxed) {
+                                    eprintln!("virtual-camera: host profile ready, refreshing camera characteristics");
+                                    if let Some(cb) = cb_slot.lock().unwrap().as_ref() {
+                                        for dev in ["device@1.1/internal/0", "device@1.1/internal/1"] {
+                                            let _ = cb.r#cameraDeviceStatusChange(dev, CameraDeviceStatus::NOT_PRESENT);
+                                            let _ = cb.r#cameraDeviceStatusChange(dev, CameraDeviceStatus::PRESENT);
+                                        }
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                });
+        }
         Ok(())
     }
 
@@ -912,6 +1075,7 @@ impl ICameraProvider for CameraProvider {
         Ok(BnCameraDevice::new_binder(CameraDevice {
             camera_id,
             host: Arc::clone(&self.host),
+            used_fallback: Arc::clone(&self.used_fallback),
         }))
     }
 
@@ -935,7 +1099,9 @@ fn serve(device: u64, hwbinder: Option<u64>, context: &str) -> Result<()> {
     ssal_binder_service::init_with_hwbinder(device, hwbinder, context)?;
     let provider = BnCameraProvider::new_binder(CameraProvider {
         host: HostClient::new(),
-        callback: Mutex::new(None),
+        callback: Arc::new(Mutex::new(None)),
+        used_fallback: Arc::new(AtomicBool::new(false)),
+        watcher_started: AtomicBool::new(false),
     });
     ssal_binder_service::register(HAL, provider)?;
     let _ = rsbinder::ProcessState::join_thread_pool();

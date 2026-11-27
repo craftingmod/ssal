@@ -1,6 +1,6 @@
 use crate::daemon::surface::AllowedApp;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -68,10 +68,34 @@ fn serve(mut guest: UnixStream, stop: UnixStream, app: Option<&AllowedApp>, cont
             if guest.read_exact(&mut hdr).is_err() {
                 return;
             }
-            if let Err(err) = forward(&mut guest, &stop, app, context) {
-                eprintln!("GUEST_CAMERA_RELAY error={err}");
+            let len = u32::from_le_bytes(hdr[0..4].try_into().unwrap()) as usize;
+            if len > MAX_PACKET_LEN {
+                return;
             }
-            return;
+            if len > 0 {
+                let mut discard = vec![0u8; len];
+                if guest.read_exact(&mut discard).is_err() {
+                    return;
+                }
+            }
+            match connect_and_hello(&mut guest, app, context) {
+                Ok(host) => match relay_loop(&mut guest, host, &stop) {
+                    Ok(true) => continue,
+                    Ok(false) => return,
+                    Err(err) => {
+                        eprintln!("GUEST_CAMERA_RELAY error={err}");
+                        continue;
+                    }
+                },
+                Err(err) => {
+                    eprintln!("GUEST_CAMERA_RELAY error={err}");
+                    // Notify Guest that Host relay is not ready yet while keeping the socketpair open.
+                    let not_ready = [2u8, 0, 0, 0, 0x81, 0x01, 0x03];
+                    if guest.write_all(&not_ready).is_err() || guest.flush().is_err() {
+                        return;
+                    }
+                }
+            }
         }
     }
 }
@@ -98,14 +122,13 @@ fn credentials(socket: &UnixStream) -> io::Result<libc::ucred> {
     Ok(creds)
 }
 
-fn forward(
+fn connect_and_hello(
     guest: &mut UnixStream,
-    stop: &UnixStream,
     app: Option<&AllowedApp>,
     context: &str,
-) -> io::Result<()> {
+) -> io::Result<UnixStream> {
     let relay_sock = ssal::relay::camera_socket_path(Path::new(ssal::unix::ROOT));
-    let mut host = match UnixStream::connect(&relay_sock) {
+    let host = match UnixStream::connect(&relay_sock) {
         Ok(stream) => {
             if credentials(&stream)?.uid != 0 {
                 return Err(io::Error::new(
@@ -153,7 +176,12 @@ fn forward(
         "GUEST_CAMERA_RELAY hello_send_to_guest fd_present=true bytes_sent={} ring_context={context}",
         hdr.len() + payload.len()
     );
+    Ok(host)
+}
 
+/// Relays packets between Guest and Host; returns `Ok(true)` if Host closed so `serve()`
+/// can accept a fresh `MSG_HELLO`, or `Ok(false)` if Guest closed or `stop` fired.
+fn relay_loop(guest: &mut UnixStream, mut host: UnixStream, stop: &UnixStream) -> io::Result<bool> {
     let mut fds = [
         libc::pollfd {
             fd: guest.as_raw_fd(),
@@ -177,23 +205,23 @@ fn forward(
             if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            break;
+            return Ok(false);
         }
         if fds[2].revents != 0 {
-            break;
+            return Ok(false);
         }
         if fds[0].revents != 0 {
             if !relay_one(guest, &mut host)? {
-                break;
+                return Ok(false);
             }
         }
         if fds[1].revents != 0 {
             if !relay_one(&mut host, guest)? {
-                break;
+                eprintln!("GUEST_CAMERA_RELAY host_disconnected");
+                return Ok(true);
             }
         }
     }
-    Ok(())
 }
 
 fn validate_ring(message: u8, payload: &[u8], fd: RawFd) -> io::Result<()> {

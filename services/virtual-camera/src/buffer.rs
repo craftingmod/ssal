@@ -594,11 +594,102 @@ impl ImportedBuffer {
         })
     }
 
+    fn write_blob_jpeg(
+        &self,
+        mapper: &GraphicBufferMapperApi,
+        jpeg: &[u8],
+        stream_buffer_size: usize,
+    ) -> io::Result<Option<OwnedFd>> {
+        let alloc_sz = self.meta.allocation_size as usize;
+        let effective_size = match (stream_buffer_size > 0, alloc_sz > 0) {
+            (true, true) => stream_buffer_size.min(alloc_sz),
+            (true, false) => stream_buffer_size,
+            (false, true) => alloc_sz,
+            (false, false) => self.meta.width as usize,
+        };
+        if effective_size < jpeg.len() + 8 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "BLOB buffer size {effective_size} too small for JPEG ({}) + trailer",
+                    jpeg.len()
+                ),
+            ));
+        }
+        let rect = ARect {
+            left: 0,
+            top: 0,
+            right: effective_size as i32,
+            bottom: 1,
+        };
+        let mut vaddr: *mut c_void = ptr::null_mut();
+        let rc = unsafe {
+            (mapper.lock_async)(
+                mapper.instance,
+                self.imported_handle,
+                ABUFFER_USAGE_CPU_WRITE_OFTEN,
+                0,
+                &rect,
+                &mut vaddr,
+                -1,
+            )
+        };
+        if rc != 0 || vaddr.is_null() {
+            return Err(io::Error::other(format!(
+                "GraphicBufferMapper::lockAsync(BLOB) failed rc={rc}"
+            )));
+        }
+        let dst = unsafe { std::slice::from_raw_parts_mut(vaddr.cast::<u8>(), effective_size) };
+        dst[..jpeg.len()].copy_from_slice(jpeg);
+        let trailer_res = write_camera_blob_trailer(dst, jpeg.len());
+        let mut release_fence: i32 = -1;
+        let unlock_rc = unsafe {
+            (mapper.unlock)(mapper.instance, self.imported_handle, &mut release_fence)
+        };
+        if unlock_rc != 0 {
+            if let Some(f) = take_fence(release_fence) {
+                drop(f);
+            }
+            return Err(io::Error::other(format!(
+                "GraphicBufferMapper::unlock(BLOB) failed rc={unlock_rc}"
+            )));
+        }
+        trailer_res?;
+        Ok(take_fence(release_fence))
+    }
+
+    pub fn write_jpeg_bytes(
+        &self,
+        jpeg: &[u8],
+        stream_buffer_size: usize,
+        acquire_fence: Option<OwnedFd>,
+    ) -> io::Result<Option<OwnedFd>> {
+        if let Some(f) = acquire_fence {
+            sync_wait(f.as_raw_fd(), 1000);
+            drop(f);
+        }
+        if self.meta.kind != BufferKind::Blob {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "write_jpeg_bytes called on non-BLOB buffer",
+            ));
+        }
+        let mapper = mapper_api().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "GraphicBufferMapper unavailable",
+            )
+        })?;
+        self.write_blob_jpeg(mapper, jpeg, stream_buffer_size)
+    }
+
     pub fn write_i420(
         &self,
         src_i420: &[u8],
         src_w: u32,
         src_h: u32,
+        stream_w: u32,
+        stream_h: u32,
         stream_buffer_size: usize,
         acquire_fence: Option<OwnedFd>,
     ) -> io::Result<Option<OwnedFd>> {
@@ -624,63 +715,10 @@ impl ImportedBuffer {
 
         match self.meta.kind {
             BufferKind::Blob => {
-                let jpeg = encode_i420_to_jpeg(src_i420, src_w, src_h, 85)?;
-                let alloc_sz = self.meta.allocation_size as usize;
-                let effective_size = match (stream_buffer_size > 0, alloc_sz > 0) {
-                    (true, true) => stream_buffer_size.min(alloc_sz),
-                    (true, false) => stream_buffer_size,
-                    (false, true) => alloc_sz,
-                    (false, false) => self.meta.width as usize,
-                };
-                if effective_size < jpeg.len() + 8 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!(
-                            "BLOB buffer size {effective_size} too small for JPEG ({}) + trailer",
-                            jpeg.len()
-                        ),
-                    ));
-                }
-                let rect = ARect {
-                    left: 0,
-                    top: 0,
-                    right: effective_size as i32,
-                    bottom: 1,
-                };
-                let mut vaddr: *mut c_void = ptr::null_mut();
-                let rc = unsafe {
-                    (mapper.lock_async)(
-                        mapper.instance,
-                        self.imported_handle,
-                        ABUFFER_USAGE_CPU_WRITE_OFTEN,
-                        0,
-                        &rect,
-                        &mut vaddr,
-                        -1,
-                    )
-                };
-                if rc != 0 || vaddr.is_null() {
-                    return Err(io::Error::other(format!(
-                        "GraphicBufferMapper::lockAsync(BLOB) failed rc={rc}"
-                    )));
-                }
-                let dst = unsafe { std::slice::from_raw_parts_mut(vaddr.cast::<u8>(), effective_size) };
-                dst[..jpeg.len()].copy_from_slice(&jpeg);
-                let trailer_res = write_camera_blob_trailer(dst, jpeg.len());
-                let mut release_fence: i32 = -1;
-                let unlock_rc = unsafe {
-                    (mapper.unlock)(mapper.instance, self.imported_handle, &mut release_fence)
-                };
-                if unlock_rc != 0 {
-                    if let Some(f) = take_fence(release_fence) {
-                        drop(f);
-                    }
-                    return Err(io::Error::other(format!(
-                        "GraphicBufferMapper::unlock(BLOB) failed rc={unlock_rc}"
-                    )));
-                }
-                trailer_res?;
-                Ok(take_fence(release_fence))
+                let dst_w = if stream_w > 0 { stream_w } else { src_w };
+                let dst_h = if stream_h > 0 { stream_h } else { src_h };
+                let jpeg = encode_i420_to_jpeg_cropped(src_i420, src_w, src_h, dst_w, dst_h, 85)?;
+                self.write_blob_jpeg(mapper, &jpeg, stream_buffer_size)
             }
             BufferKind::Rgba => {
                 let dst_w = self.meta.width.max(1);
@@ -874,6 +912,32 @@ impl ImportedBuffer {
     }
 }
 
+/// Compute an even-aligned center-crop `(crop_x, crop_y, crop_w, crop_h)` within
+/// `src_w x src_h` matching the aspect ratio of `dst_w x dst_h`.
+fn compute_center_crop(
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+) -> (usize, usize, usize, usize) {
+    let lhs = (src_w as u64) * (dst_h as u64);
+    let rhs = (dst_w as u64) * (src_h as u64);
+    if lhs == rhs || src_w < 2 || src_h < 2 || dst_w == 0 || dst_h == 0 {
+        return (0, 0, src_w, src_h);
+    }
+    if lhs > rhs {
+        let mut crop_w = (((src_h as u64) * (dst_w as u64)) / (dst_h as u64)) as usize;
+        crop_w = (crop_w & !1).clamp(2, src_w);
+        let crop_x = ((src_w - crop_w) / 2) & !1;
+        (crop_x, 0, crop_w, src_h)
+    } else {
+        let mut crop_h = (((src_w as u64) * (dst_h as u64)) / (dst_w as u64)) as usize;
+        crop_h = (crop_h & !1).clamp(2, src_h);
+        let crop_y = ((src_h - crop_h) / 2) & !1;
+        (0, crop_y, src_w, crop_h)
+    }
+}
+
 unsafe fn copy_i420_to_planes(
     src_i420: &[u8],
     src_w: usize,
@@ -887,19 +951,20 @@ unsafe fn copy_i420_to_planes(
     let src_y = &src_i420[..src_w * src_h];
     let src_u = &src_i420[src_w * src_h..src_w * src_h + (src_w / 2) * (src_h / 2)];
     let src_v = &src_i420[src_w * src_h + (src_w / 2) * (src_h / 2)..];
+    let (crop_x, crop_y, crop_w, crop_h) = compute_center_crop(src_w, src_h, dst_w, dst_h);
 
     let y_dst = y_plane.data.cast::<u8>();
     let y_rs = y_plane.row_stride as usize;
     let y_ps = y_plane.pixel_stride.max(1) as usize;
     for r in 0..dst_h {
-        let sr = (r * src_h) / dst_h;
-        let row_src = &src_y[sr * src_w..];
+        let sr = crop_y + (r * crop_h) / dst_h;
+        let row_src = &src_y[sr * src_w + crop_x..];
         let row_dst = y_dst.add(r * y_rs);
-        if src_w == dst_w && y_ps == 1 {
+        if crop_w == dst_w && y_ps == 1 {
             ptr::copy_nonoverlapping(row_src.as_ptr(), row_dst, dst_w);
         } else {
             for c in 0..dst_w {
-                let sc = (c * src_w) / dst_w;
+                let sc = (c * crop_w) / dst_w;
                 *row_dst.add(c * y_ps) = row_src[sc];
             }
         }
@@ -908,7 +973,10 @@ unsafe fn copy_i420_to_planes(
     let cw = dst_w / 2;
     let ch = dst_h / 2;
     let scw = src_w / 2;
-    let sch = src_h / 2;
+    let cx = crop_x / 2;
+    let cy = crop_y / 2;
+    let ccw = (crop_w / 2).max(1);
+    let cch = (crop_h / 2).max(1);
     let u_dst = u_plane.data.cast::<u8>();
     let u_rs = u_plane.row_stride as usize;
     let u_ps = u_plane.pixel_stride.max(1) as usize;
@@ -917,13 +985,13 @@ unsafe fn copy_i420_to_planes(
     let v_ps = v_plane.pixel_stride.max(1) as usize;
 
     for r in 0..ch {
-        let sr = (r * sch) / ch.max(1);
-        let u_row_src = &src_u[sr * scw..];
-        let v_row_src = &src_v[sr * scw..];
+        let sr = cy + (r * cch) / ch.max(1);
+        let u_row_src = &src_u[sr * scw + cx..];
+        let v_row_src = &src_v[sr * scw + cx..];
         let u_row_dst = u_dst.add(r * u_rs);
         let v_row_dst = v_dst.add(r * v_rs);
         for c in 0..cw {
-            let sc = (c * scw) / cw.max(1);
+            let sc = (c * ccw) / cw.max(1);
             *u_row_dst.add(c * u_ps) = u_row_src[sc];
             *v_row_dst.add(c * v_ps) = v_row_src[sc];
         }
@@ -943,16 +1011,17 @@ unsafe fn copy_i420_to_rgba(
     let src_u = &src_i420[src_w * src_h..src_w * src_h + (src_w / 2) * (src_h / 2)];
     let src_v = &src_i420[src_w * src_h + (src_w / 2) * (src_h / 2)..];
     let scw = src_w / 2;
+    let (crop_x, crop_y, crop_w, crop_h) = compute_center_crop(src_w, src_h, dst_w, dst_h);
 
     for r in 0..dst_h {
-        let sr = (r * src_h) / dst_h;
+        let sr = crop_y + (r * crop_h) / dst_h;
         let uv_r = sr / 2;
         let y_row = &src_y[sr * src_w..];
         let u_row = &src_u[uv_r * scw..];
         let v_row = &src_v[uv_r * scw..];
         let dst_row = dst_rgba.add(r * dst_row_stride_bytes);
         for c in 0..dst_w {
-            let sc = (c * src_w) / dst_w;
+            let sc = crop_x + (c * crop_w) / dst_w;
             let uv_c = sc / 2;
             let y = y_row[sc] as i32;
             let u = u_row[uv_c] as i32 - 128;
@@ -971,34 +1040,50 @@ unsafe fn copy_i420_to_rgba(
 }
 
 pub fn encode_i420_to_jpeg(src_i420: &[u8], width: u32, height: u32, quality: u8) -> io::Result<Vec<u8>> {
-    let w = width as usize;
-    let h = height as usize;
-    if w == 0 || h == 0 || src_i420.len() < w * h * 3 / 2 {
+    encode_i420_to_jpeg_cropped(src_i420, width, height, width, height, quality)
+}
+
+pub fn encode_i420_to_jpeg_cropped(
+    src_i420: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    quality: u8,
+) -> io::Result<Vec<u8>> {
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src_i420.len() < sw * sh * 3 / 2 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid I420 input for JPEG",
         ));
     }
-    let y_plane = &src_i420[..w * h];
-    let u_plane = &src_i420[w * h..w * h + (w / 2) * (h / 2)];
-    let v_plane = &src_i420[w * h + (w / 2) * (h / 2)..];
+    let y_plane = &src_i420[..sw * sh];
+    let u_plane = &src_i420[sw * sh..sw * sh + (sw / 2) * (sh / 2)];
+    let v_plane = &src_i420[sw * sh + (sw / 2) * (sh / 2)..];
+    let (crop_x, crop_y, crop_w, crop_h) = compute_center_crop(sw, sh, dw, dh);
 
     // Pack YCbCr interleaved for jpeg-encoder
-    let mut ycbcr = Vec::with_capacity(w * h * 3);
-    for r in 0..h {
-        let uv_r = r / 2;
-        for c in 0..w {
-            let uv_c = c / 2;
-            ycbcr.push(y_plane[r * w + c]);
-            ycbcr.push(u_plane[uv_r * (w / 2) + uv_c]);
-            ycbcr.push(v_plane[uv_r * (w / 2) + uv_c]);
+    let mut ycbcr = Vec::with_capacity(dw * dh * 3);
+    for r in 0..dh {
+        let sr = crop_y + (r * crop_h) / dh;
+        let uv_r = sr / 2;
+        for c in 0..dw {
+            let sc = crop_x + (c * crop_w) / dw;
+            let uv_c = sc / 2;
+            ycbcr.push(y_plane[sr * sw + sc]);
+            ycbcr.push(u_plane[uv_r * (sw / 2) + uv_c]);
+            ycbcr.push(v_plane[uv_r * (sw / 2) + uv_c]);
         }
     }
 
     let mut jpeg = Vec::new();
     let encoder = jpeg_encoder::Encoder::new(&mut jpeg, quality);
     encoder
-        .encode(&ycbcr, width as u16, height as u16, jpeg_encoder::ColorType::Ycbcr)
+        .encode(&ycbcr, dst_w as u16, dst_h as u16, jpeg_encoder::ColorType::Ycbcr)
         .map_err(|e| io::Error::other(format!("jpeg encode error: {e}")))?;
     Ok(jpeg)
 }
@@ -1080,5 +1165,12 @@ mod tests {
         assert_eq!(classify_buffer_kind(0x23, 0x23, 0), BufferKind::Yuv420);
         assert_eq!(classify_buffer_kind(1, 0, 0), BufferKind::Rgba);
         assert_eq!(classify_buffer_kind(0x23, 0, 0), BufferKind::Yuv420);
+    }
+
+    #[test]
+    fn center_crop_preserves_aspect_ratio_and_even_alignment() {
+        assert_eq!(compute_center_crop(1280, 720, 640, 480), (160, 0, 960, 720));
+        assert_eq!(compute_center_crop(640, 480, 1280, 720), (0, 60, 640, 360));
+        assert_eq!(compute_center_crop(1280, 720, 1280, 720), (0, 0, 1280, 720));
     }
 }

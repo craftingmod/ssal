@@ -16,10 +16,12 @@ pub const MSG_OPEN: u8 = 0x02;
 pub const MSG_CLOSE: u8 = 0x03;
 pub const MSG_CONFIGURE: u8 = 0x04;
 pub const MSG_SET_CONTROL: u8 = 0x05;
+pub const MSG_CAPTURE_JPEG: u8 = 0x06;
 
 pub const MSG_STATUS: u8 = 0x81;
 pub const MSG_FRAME_READY: u8 = 0x82;
 pub const MSG_DEVICE_STATE: u8 = 0x83;
+pub const MSG_JPEG_READY: u8 = 0x84;
 
 pub const STATUS_OK: u8 = 0;
 pub const STATUS_IN_USE: u8 = 1;
@@ -27,14 +29,28 @@ pub const STATUS_DISABLED: u8 = 2;
 pub const STATUS_DISCONNECTED: u8 = 3;
 pub const STATUS_ERROR: u8 = 4;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameraProfileInfo {
+    pub orientation: i32,
+    pub active_w: u32,
+    pub active_h: u32,
+    pub phys_w_mm: f32,
+    pub phys_h_mm: f32,
+    pub yuv_sizes: Vec<(u32, u32)>,
+    pub jpeg_sizes: Vec<(u32, u32)>,
+}
+
+#[derive(Clone, Debug)]
 pub struct HelloInfo {
     pub slot_count: u32,
     pub slot_bytes: u32,
+    pub yuv_slot_count: u32,
+    pub jpeg_max_size: u32,
     pub back_orientation: u32,
     pub front_orientation: u32,
     pub has_back: bool,
     pub has_front: bool,
+    pub profiles: [Option<CameraProfileInfo>; 2],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -47,29 +63,170 @@ pub struct FrameMeta {
     pub seq: u64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct JpegMeta {
+    pub camera_id: u32,
+    pub slot_idx: u32,
+    pub byte_len: u32,
+    pub width: u32,
+    pub height: u32,
+    pub seq: u64,
+}
+
+struct RingMapping {
+    ptr: usize,
+    len: usize,
+    _fd: OwnedFd,
+}
+
+unsafe impl Send for RingMapping {}
+unsafe impl Sync for RingMapping {}
+
+impl Drop for RingMapping {
+    fn drop(&mut self) {
+        if self.ptr != 0 && self.len > 0 {
+            unsafe {
+                libc::munmap(self.ptr as *mut libc::c_void, self.len);
+            }
+            self.ptr = 0;
+            self.len = 0;
+        }
+    }
+}
+
+pub struct RingFrame {
+    pub meta: FrameMeta,
+    ring: Arc<RingMapping>,
+    offset: usize,
+    len: usize,
+}
+
+impl RingFrame {
+    pub fn as_bytes(&self) -> &[u8] {
+        unsafe {
+            std::slice::from_raw_parts(
+                (self.ring.ptr as *const u8).add(self.offset),
+                self.len,
+            )
+        }
+    }
+}
+
+pub struct RingJpeg {
+    pub meta: JpegMeta,
+    ring: Arc<RingMapping>,
+    offset: usize,
+    len: usize,
+}
+
+impl RingJpeg {
+    pub fn as_bytes(&self) -> &[u8] {
+        unsafe {
+            std::slice::from_raw_parts(
+                (self.ring.ptr as *const u8).add(self.offset),
+                self.len,
+            )
+        }
+    }
+}
+
 struct SharedState {
     connected: bool,
     hello: Option<HelloInfo>,
-    ring_ptr: usize,
-    ring_len: usize,
-    _ring_fd: Option<OwnedFd>,
+    ring: Option<Arc<RingMapping>>,
     statuses: VecDeque<(u8, u8)>,
     latest_frame: [Option<FrameMeta>; 2],
+    latest_jpeg: [Option<JpegMeta>; 2],
     device_status: [u8; 2],
     next_session_id: u64,
     active_session: [u64; 2],
 }
 
-impl Drop for SharedState {
-    fn drop(&mut self) {
-        if self.ring_ptr != 0 && self.ring_len > 0 {
-            unsafe {
-                libc::munmap(self.ring_ptr as *mut libc::c_void, self.ring_len);
+fn parse_hello_payload(payload: &[u8]) -> io::Result<HelloInfo> {
+    if payload.len() < 18 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected MSG_HELLO from camera relay",
+        ));
+    }
+    let slot_count = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+    let slot_bytes = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+    let back_orientation = u32::from_le_bytes(payload[8..12].try_into().unwrap());
+    let front_orientation = u32::from_le_bytes(payload[12..16].try_into().unwrap());
+    let has_back = payload[16] != 0;
+    let has_front = payload[17] != 0;
+
+    let mut yuv_slot_count = slot_count;
+    let mut jpeg_max_size = 2 * 1024 * 1024;
+    let mut profiles: [Option<CameraProfileInfo>; 2] = [None, None];
+
+    if payload.len() >= 24 && payload[18] == 2 {
+        yuv_slot_count = u32::from(payload[19]).max(1);
+        jpeg_max_size = u32::from_le_bytes(payload[20..24].try_into().unwrap()).max(512 * 1024);
+        let mut cur = 24usize;
+        let orientations = [back_orientation as i32, front_orientation as i32];
+        let mut parsed_ok = true;
+        for idx in 0..2 {
+            if cur + 18 > payload.len() {
+                parsed_ok = false;
+                break;
             }
-            self.ring_ptr = 0;
-            self.ring_len = 0;
+            let active_w = u32::from_le_bytes(payload[cur..cur + 4].try_into().unwrap());
+            let active_h = u32::from_le_bytes(payload[cur + 4..cur + 8].try_into().unwrap());
+            let phys_w_um = u32::from_le_bytes(payload[cur + 8..cur + 12].try_into().unwrap());
+            let phys_h_um = u32::from_le_bytes(payload[cur + 12..cur + 16].try_into().unwrap());
+            let yuv_count = u16::from_le_bytes(payload[cur + 16..cur + 18].try_into().unwrap()) as usize;
+            cur += 18;
+            if cur + yuv_count * 8 + 2 > payload.len() {
+                parsed_ok = false;
+                break;
+            }
+            let mut yuv_sizes = Vec::with_capacity(yuv_count);
+            for _ in 0..yuv_count {
+                let w = u32::from_le_bytes(payload[cur..cur + 4].try_into().unwrap());
+                let h = u32::from_le_bytes(payload[cur + 4..cur + 8].try_into().unwrap());
+                cur += 8;
+                yuv_sizes.push((w, h));
+            }
+            let jpeg_count = u16::from_le_bytes(payload[cur..cur + 2].try_into().unwrap()) as usize;
+            cur += 2;
+            if cur + jpeg_count * 8 > payload.len() {
+                parsed_ok = false;
+                break;
+            }
+            let mut jpeg_sizes = Vec::with_capacity(jpeg_count);
+            for _ in 0..jpeg_count {
+                let w = u32::from_le_bytes(payload[cur..cur + 4].try_into().unwrap());
+                let h = u32::from_le_bytes(payload[cur + 4..cur + 8].try_into().unwrap());
+                cur += 8;
+                jpeg_sizes.push((w, h));
+            }
+            profiles[idx] = Some(CameraProfileInfo {
+                orientation: orientations[idx],
+                active_w: active_w.max(16),
+                active_h: active_h.max(16),
+                phys_w_mm: (phys_w_um as f32 / 1000.0).max(0.5),
+                phys_h_mm: (phys_h_um as f32 / 1000.0).max(0.5),
+                yuv_sizes,
+                jpeg_sizes,
+            });
+        }
+        if !parsed_ok {
+            profiles = [None, None];
         }
     }
+
+    Ok(HelloInfo {
+        slot_count,
+        slot_bytes,
+        yuv_slot_count,
+        jpeg_max_size,
+        back_orientation,
+        front_orientation,
+        has_back,
+        has_front,
+        profiles,
+    })
 }
 
 pub struct HostClient {
@@ -84,11 +241,10 @@ impl HostClient {
                 Mutex::new(SharedState {
                     connected: false,
                     hello: None,
-                    ring_ptr: 0,
-                    ring_len: 0,
-                    _ring_fd: None,
+                    ring: None,
                     statuses: VecDeque::new(),
                     latest_frame: [None, None],
+                    latest_jpeg: [None, None],
                     device_status: [STATUS_OK, STATUS_OK],
                     next_session_id: 1,
                     active_session: [0, 0],
@@ -103,7 +259,7 @@ impl HostClient {
         {
             let guard = self.inner.0.lock().unwrap();
             if guard.connected {
-                if let Some(hello) = guard.hello {
+                if let Some(hello) = guard.hello.clone() {
                     return Ok(hello);
                 }
             }
@@ -112,20 +268,13 @@ impl HostClient {
         let mut stream = connect_stdin_socket()?;
         write_packet(&mut stream, MSG_HELLO, &[])?;
         let (msg_type, payload, fd) = recv_packet_with_fd(stream.as_raw_fd())?;
-        if msg_type != MSG_HELLO || payload.len() < 18 {
+        if msg_type != MSG_HELLO {
             return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "expected MSG_HELLO from camera relay",
+                io::ErrorKind::NotConnected,
+                "host camera relay not ready",
             ));
         }
-        let hello = HelloInfo {
-            slot_count: u32::from_le_bytes(payload[0..4].try_into().unwrap()),
-            slot_bytes: u32::from_le_bytes(payload[4..8].try_into().unwrap()),
-            back_orientation: u32::from_le_bytes(payload[8..12].try_into().unwrap()),
-            front_orientation: u32::from_le_bytes(payload[12..16].try_into().unwrap()),
-            has_back: payload[16] != 0,
-            has_front: payload[17] != 0,
-        };
+        let hello = parse_hello_payload(&payload)?;
         let ring_fd = fd.ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "MSG_HELLO missing memfd")
         })?;
@@ -149,23 +298,22 @@ impl HostClient {
         if ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
+        let mapping = Arc::new(RingMapping {
+            ptr: ptr as usize,
+            len: ring_len,
+            _fd: ring_fd,
+        });
 
         let reader = stream.try_clone()?;
         *self.writer.lock().unwrap() = Some(stream);
         {
             let mut guard = self.inner.0.lock().unwrap();
-            if guard.ring_ptr != 0 && guard.ring_len > 0 {
-                unsafe {
-                    libc::munmap(guard.ring_ptr as *mut libc::c_void, guard.ring_len);
-                }
-            }
             guard.connected = true;
-            guard.hello = Some(hello);
-            guard.ring_ptr = ptr as usize;
-            guard.ring_len = ring_len;
-            guard._ring_fd = Some(ring_fd);
+            guard.hello = Some(hello.clone());
+            guard.ring = Some(mapping);
             guard.statuses.clear();
             guard.latest_frame = [None, None];
+            guard.latest_jpeg = [None, None];
             guard.device_status = [STATUS_OK, STATUS_OK];
             guard.active_session = [0, 0];
         }
@@ -210,6 +358,24 @@ impl HostClient {
                     if (camera_id as usize) < 2 {
                         guard.device_status[camera_id as usize] = payload[4];
                         eprintln!("camera {camera_id}: host device_status={}", payload[4]);
+                    }
+                }
+                MSG_JPEG_READY if payload.len() >= 28 => {
+                    let camera_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                    let slot_idx = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+                    let byte_len = u32::from_le_bytes(payload[8..12].try_into().unwrap());
+                    let width = u32::from_le_bytes(payload[12..16].try_into().unwrap());
+                    let height = u32::from_le_bytes(payload[16..20].try_into().unwrap());
+                    let seq = u64::from_le_bytes(payload[20..28].try_into().unwrap());
+                    if (camera_id as usize) < 2 {
+                        guard.latest_jpeg[camera_id as usize] = Some(JpegMeta {
+                            camera_id,
+                            slot_idx,
+                            byte_len,
+                            width,
+                            height,
+                            seq,
+                        });
                     }
                 }
                 _ => {}
@@ -289,6 +455,10 @@ impl HostClient {
         self.send_request(MSG_CLOSE, &camera_id.to_le_bytes())
     }
 
+    pub fn hello_info(self: &Arc<Self>) -> Option<HelloInfo> {
+        self.ensure_connected().ok()
+    }
+
     pub fn configure(
         self: &Arc<Self>,
         camera_id: u32,
@@ -296,6 +466,8 @@ impl HostClient {
         width: u32,
         height: u32,
         fps: u32,
+        jpeg_width: u32,
+        jpeg_height: u32,
     ) -> io::Result<u8> {
         let idx = camera_id as usize;
         {
@@ -304,21 +476,79 @@ impl HostClient {
                 return Ok(STATUS_DISCONNECTED);
             }
         }
-        let mut payload = Vec::with_capacity(16);
+        let mut payload = Vec::with_capacity(24);
         payload.extend_from_slice(&camera_id.to_le_bytes());
         payload.extend_from_slice(&width.to_le_bytes());
         payload.extend_from_slice(&height.to_le_bytes());
         payload.extend_from_slice(&fps.to_le_bytes());
+        payload.extend_from_slice(&jpeg_width.to_le_bytes());
+        payload.extend_from_slice(&jpeg_height.to_le_bytes());
         let status = self.send_request(MSG_CONFIGURE, &payload)?;
         if status == STATUS_OK {
             let mut guard = self.inner.0.lock().unwrap();
             if guard.active_session[idx] == session_id {
                 guard.latest_frame[idx] = None;
+                guard.latest_jpeg[idx] = None;
                 guard.device_status[idx] = STATUS_OK;
                 self.inner.1.notify_all();
             }
         }
         Ok(status)
+    }
+
+    pub fn capture_jpeg(
+        self: &Arc<Self>,
+        camera_id: u32,
+        session_id: u64,
+        orientation: i32,
+        timeout: Duration,
+    ) -> Option<RingJpeg> {
+        let idx = camera_id as usize;
+        if idx >= 2 || session_id == 0 {
+            return None;
+        }
+        let prev_seq = {
+            let guard = self.inner.0.lock().unwrap();
+            if guard.active_session[idx] != session_id {
+                return None;
+            }
+            guard.latest_jpeg[idx].map(|j| j.seq).unwrap_or(0)
+        };
+        let mut payload = Vec::with_capacity(8);
+        payload.extend_from_slice(&camera_id.to_le_bytes());
+        payload.extend_from_slice(&orientation.to_le_bytes());
+        if self.send_request(MSG_CAPTURE_JPEG, &payload).ok()? != STATUS_OK {
+            return None;
+        }
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.inner.0.lock().unwrap();
+        loop {
+            if guard.active_session[idx] != session_id || !guard.connected {
+                return None;
+            }
+            if let Some(meta) = guard.latest_jpeg[idx] {
+                if meta.seq > prev_seq {
+                    if let (Some(hello), Some(ring)) = (&guard.hello, &guard.ring) {
+                        let slot_off = (meta.slot_idx as usize).saturating_mul(hello.slot_bytes as usize);
+                        let need = meta.byte_len as usize;
+                        if need > 0 && slot_off + need <= ring.len {
+                            return Some(RingJpeg {
+                                meta,
+                                ring: Arc::clone(ring),
+                                offset: slot_off,
+                                len: need,
+                            });
+                        }
+                    }
+                }
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (g, _) = self.inner.1.wait_timeout(guard, deadline - now).unwrap();
+            guard = g;
+        }
     }
 
     pub fn set_control(self: &Arc<Self>, camera_id: u32, torch_on: bool, zoom_x100: u32) -> io::Result<()> {
@@ -336,12 +566,12 @@ impl HostClient {
         Ok(())
     }
 
-    pub fn wait_frame_copy(
+    pub fn wait_frame(
         self: &Arc<Self>,
         camera_id: u32,
         last_seq: u64,
         timeout: Duration,
-    ) -> Option<(FrameMeta, Vec<u8>)> {
+    ) -> Option<RingFrame> {
         let idx = camera_id as usize;
         if idx >= 2 {
             return None;
@@ -351,17 +581,16 @@ impl HostClient {
         loop {
             if let Some(meta) = guard.latest_frame[idx] {
                 if meta.seq > last_seq {
-                    if let Some(hello) = guard.hello {
-                        let slot_off = (meta.slot_idx as usize) * (hello.slot_bytes as usize);
+                    if let (Some(hello), Some(ring)) = (&guard.hello, &guard.ring) {
+                        let slot_off = (meta.slot_idx as usize).saturating_mul(hello.slot_bytes as usize);
                         let need = (meta.width as usize) * (meta.height as usize) * 3 / 2;
-                        if guard.ring_ptr != 0 && slot_off + need <= guard.ring_len {
-                            let slice = unsafe {
-                                std::slice::from_raw_parts(
-                                    (guard.ring_ptr as *const u8).add(slot_off),
-                                    need,
-                                )
-                            };
-                            return Some((meta, slice.to_vec()));
+                        if need > 0 && slot_off + need <= ring.len {
+                            return Some(RingFrame {
+                                meta,
+                                ring: Arc::clone(ring),
+                                offset: slot_off,
+                                len: need,
+                            });
                         }
                     }
                 }
@@ -514,4 +743,57 @@ fn connect_stdin_socket() -> io::Result<UnixStream> {
         return Err(io::Error::last_os_error());
     }
     Ok(unsafe { UnixStream::from_raw_fd(dup_fd) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_v2_hello_with_camera_profiles() {
+        let mut p = Vec::new();
+        p.extend_from_slice(&5u32.to_le_bytes()); // slot_count
+        p.extend_from_slice(&(8u32 * 1024 * 1024).to_le_bytes()); // slot_bytes
+        p.extend_from_slice(&90u32.to_le_bytes()); // back orient
+        p.extend_from_slice(&270u32.to_le_bytes()); // front orient
+        p.push(1);
+        p.push(1);
+        p.push(2); // version
+        p.push(4); // yuv_slot_count
+        p.extend_from_slice(&(8u32 * 1024 * 1024).to_le_bytes()); // jpeg_max_size
+        // back profile
+        p.extend_from_slice(&4000u32.to_le_bytes());
+        p.extend_from_slice(&3000u32.to_le_bytes());
+        p.extend_from_slice(&4800u32.to_le_bytes());
+        p.extend_from_slice(&3600u32.to_le_bytes());
+        p.extend_from_slice(&1u16.to_le_bytes());
+        p.extend_from_slice(&1280u32.to_le_bytes());
+        p.extend_from_slice(&960u32.to_le_bytes());
+        p.extend_from_slice(&1u16.to_le_bytes());
+        p.extend_from_slice(&4000u32.to_le_bytes());
+        p.extend_from_slice(&3000u32.to_le_bytes());
+        // front profile
+        p.extend_from_slice(&3264u32.to_le_bytes());
+        p.extend_from_slice(&2448u32.to_le_bytes());
+        p.extend_from_slice(&3600u32.to_le_bytes());
+        p.extend_from_slice(&2700u32.to_le_bytes());
+        p.extend_from_slice(&1u16.to_le_bytes());
+        p.extend_from_slice(&640u32.to_le_bytes());
+        p.extend_from_slice(&480u32.to_le_bytes());
+        p.extend_from_slice(&1u16.to_le_bytes());
+        p.extend_from_slice(&3264u32.to_le_bytes());
+        p.extend_from_slice(&2448u32.to_le_bytes());
+
+        let hello = parse_hello_payload(&p).unwrap();
+        assert_eq!(hello.slot_count, 5);
+        assert_eq!(hello.yuv_slot_count, 4);
+        assert_eq!(hello.jpeg_max_size, 8 * 1024 * 1024);
+        let back = hello.profiles[0].as_ref().unwrap();
+        assert_eq!((back.active_w, back.active_h), (4000, 3000));
+        assert_eq!(back.yuv_sizes, vec![(1280, 960)]);
+        assert_eq!(back.jpeg_sizes, vec![(4000, 3000)]);
+        let front = hello.profiles[1].as_ref().unwrap();
+        assert_eq!(front.orientation, 270);
+        assert_eq!(front.jpeg_sizes, vec![(3264, 2448)]);
+    }
 }

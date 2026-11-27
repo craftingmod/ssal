@@ -99,3 +99,19 @@ Java_alyac_android_ssalsurface_CameraHostBridge_nativeWriteI420Slot(
     }
     return JNI_TRUE;
 }
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_alyac_android_ssalsurface_CameraHostBridge_nativeWriteBytesSlot(
+        JNIEnv* env, jobject,
+        jlong addr, jint slotOffset, jint maxBytes,
+        jobject srcBuf, jint byteLen) {
+    if (addr == 0 || slotOffset < 0 || maxBytes <= 0 || byteLen <= 0 || byteLen > maxBytes) {
+        return JNI_FALSE;
+    }
+    auto* src = static_cast<const uint8_t*>(env->GetDirectBufferAddress(srcBuf));
+    if (!src) return JNI_FALSE;
+    const jlong cap = env->GetDirectBufferCapacity(srcBuf);
+    if (cap < static_cast<jlong>(byteLen)) return JNI_FALSE;
+    std::memcpy(reinterpret_cast<uint8_t*>(addr) + slotOffset, src, static_cast<size_t>(byteLen));
+    return JNI_TRUE;
+}

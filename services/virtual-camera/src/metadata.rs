@@ -228,52 +228,119 @@ impl MetadataBuilder {
     }
 }
 
+pub fn find_i32_tag(meta: &[u8], target_tag: u32) -> Option<i32> {
+    if meta.len() < METADATA_HEADER_SIZE {
+        return None;
+    }
+    let entry_count = u32::from_le_bytes(meta[12..16].try_into().ok()?) as usize;
+    let entries_start = u32::from_le_bytes(meta[20..24].try_into().ok()?) as usize;
+    let data_start = u32::from_le_bytes(meta[32..36].try_into().ok()?) as usize;
+    if entries_start < METADATA_HEADER_SIZE || entries_start > meta.len() {
+        return None;
+    }
+    for i in 0..entry_count {
+        let off = entries_start.checked_add(i.checked_mul(ENTRY_SIZE)?)?;
+        if off + ENTRY_SIZE > meta.len() {
+            break;
+        }
+        let tag = u32::from_le_bytes(meta[off..off + 4].try_into().ok()?);
+        if tag != target_tag {
+            continue;
+        }
+        let count = u32::from_le_bytes(meta[off + 4..off + 8].try_into().ok()?) as usize;
+        let ty = meta[off + 12];
+        if ty != TYPE_INT32 || count == 0 {
+            return None;
+        }
+        if count == 1 {
+            return Some(i32::from_le_bytes(meta[off + 8..off + 12].try_into().ok()?));
+        }
+        let data_off = u32::from_le_bytes(meta[off + 8..off + 12].try_into().ok()?) as usize;
+        let val_off = data_start.checked_add(data_off)?;
+        if val_off + 4 > meta.len() {
+            return None;
+        }
+        return Some(i32::from_le_bytes(meta[val_off..val_off + 4].try_into().ok()?));
+    }
+    None
+}
+
+pub struct StaticCameraProfile<'a> {
+    pub facing_front: bool,
+    pub orientation: i32,
+    pub active_w: u32,
+    pub active_h: u32,
+    pub phys_w_mm: f32,
+    pub phys_h_mm: f32,
+    pub yuv_sizes: &'a [(u32, u32)],
+    pub jpeg_sizes: &'a [(u32, u32)],
+    pub jpeg_max_size: i32,
+}
+
 pub fn build_static_characteristics(facing_front: bool, orientation: i32) -> Vec<u8> {
+    let default_sizes = [(1280, 720), (640, 480)];
+    build_static_characteristics_for_profile(&StaticCameraProfile {
+        facing_front,
+        orientation,
+        active_w: 1280,
+        active_h: 720,
+        phys_w_mm: 4.8,
+        phys_h_mm: 2.7,
+        yuv_sizes: &default_sizes,
+        jpeg_sizes: &default_sizes,
+        jpeg_max_size: 2 * 1024 * 1024,
+    })
+}
+
+pub fn build_static_characteristics_for_profile(profile: &StaticCameraProfile<'_>) -> Vec<u8> {
     let mut b = MetadataBuilder::new();
+    let active_w = profile.active_w.max(16) as i32;
+    let active_h = profile.active_h.max(16) as i32;
+    let default_sizes = [(1280u32, 720u32), (640, 480)];
+    let yuv_sizes = if profile.yuv_sizes.is_empty() {
+        &default_sizes[..]
+    } else {
+        profile.yuv_sizes
+    };
+    let jpeg_sizes = if profile.jpeg_sizes.is_empty() {
+        &default_sizes[..]
+    } else {
+        profile.jpeg_sizes
+    };
 
     // LENS_FACING: FRONT = 0, BACK = 1
-    b.add_u8(TAG_LENS_FACING, &[if facing_front { 0 } else { 1 }]);
-    b.add_i32(TAG_SENSOR_ORIENTATION, &[orientation]);
+    b.add_u8(TAG_LENS_FACING, &[if profile.facing_front { 0 } else { 1 }]);
+    b.add_i32(TAG_SENSOR_ORIENTATION, &[profile.orientation]);
     // LIMITED = 0
     b.add_u8(TAG_INFO_SUPPORTED_HARDWARE_LEVEL, &[0]);
 
-    // Sensor array & active array: 1280x720
-    b.add_i32(TAG_SENSOR_INFO_PIXEL_ARRAY_SIZE, &[1280, 720]);
-    b.add_i32(TAG_SENSOR_INFO_ACTIVE_ARRAY_SIZE, &[0, 0, 1280, 720]);
-    b.add_f32(TAG_SENSOR_INFO_PHYSICAL_SIZE, &[4.8, 3.6]);
+    // Sensor array & active array
+    b.add_i32(TAG_SENSOR_INFO_PIXEL_ARRAY_SIZE, &[active_w, active_h]);
+    b.add_i32(TAG_SENSOR_INFO_ACTIVE_ARRAY_SIZE, &[0, 0, active_w, active_h]);
+    b.add_f32(TAG_SENSOR_INFO_PHYSICAL_SIZE, &[profile.phys_w_mm, profile.phys_h_mm]);
     b.add_u8(TAG_SENSOR_INFO_TIMESTAMP_SOURCE, &[1]); // REALTIME / UNKNOWN=0, REALTIME=1
 
     // Stream configurations: [format, width, height, output(0)/input(1)]
     // Formats: BLOB = 0x21 (33), IMPLEMENTATION_DEFINED = 0x22 (34), YCbCr_420_888 = 0x23 (35)
-    let configs: &[i32] = &[
-        0x22, 1280, 720, 0,
-        0x22, 640, 480, 0,
-        0x23, 1280, 720, 0,
-        0x23, 640, 480, 0,
-        0x21, 1280, 720, 0,
-        0x21, 640, 480, 0,
-    ];
-    b.add_i32(TAG_SCALER_AVAILABLE_STREAM_CONFIGURATIONS, configs);
+    let mut configs = Vec::with_capacity((yuv_sizes.len() * 2 + jpeg_sizes.len()) * 4);
+    let mut min_durations = Vec::with_capacity((yuv_sizes.len() * 2 + jpeg_sizes.len()) * 4);
+    let mut stall_durations = Vec::with_capacity((yuv_sizes.len() * 2 + jpeg_sizes.len()) * 4);
 
-    let min_durations: &[i64] = &[
-        0x22, 1280, 720, 33_333_333,
-        0x22, 640, 480, 33_333_333,
-        0x23, 1280, 720, 33_333_333,
-        0x23, 640, 480, 33_333_333,
-        0x21, 1280, 720, 33_333_333,
-        0x21, 640, 480, 33_333_333,
-    ];
-    b.add_i64(TAG_SCALER_AVAILABLE_MIN_FRAME_DURATIONS, min_durations);
-
-    let stall_durations: &[i64] = &[
-        0x22, 1280, 720, 0,
-        0x22, 640, 480, 0,
-        0x23, 1280, 720, 0,
-        0x23, 640, 480, 0,
-        0x21, 1280, 720, 100_000_000,
-        0x21, 640, 480, 100_000_000,
-    ];
-    b.add_i64(TAG_SCALER_AVAILABLE_STALL_DURATIONS, stall_durations);
+    for &(w, h) in yuv_sizes {
+        for fmt in [0x22i32, 0x23i32] {
+            configs.extend_from_slice(&[fmt, w as i32, h as i32, 0]);
+            min_durations.extend_from_slice(&[fmt as i64, w as i64, h as i64, 33_333_333]);
+            stall_durations.extend_from_slice(&[fmt as i64, w as i64, h as i64, 0]);
+        }
+    }
+    for &(w, h) in jpeg_sizes {
+        configs.extend_from_slice(&[0x21, w as i32, h as i32, 0]);
+        min_durations.extend_from_slice(&[0x21, w as i64, h as i64, 33_333_333]);
+        stall_durations.extend_from_slice(&[0x21, w as i64, h as i64, 100_000_000]);
+    }
+    b.add_i32(TAG_SCALER_AVAILABLE_STREAM_CONFIGURATIONS, &configs);
+    b.add_i64(TAG_SCALER_AVAILABLE_MIN_FRAME_DURATIONS, &min_durations);
+    b.add_i64(TAG_SCALER_AVAILABLE_STALL_DURATIONS, &stall_durations);
     b.add_f32(TAG_SCALER_AVAILABLE_MAX_DIGITAL_ZOOM, &[4.0]);
     b.add_u8(TAG_SCALER_CROPPING_TYPE, &[0]); // CENTER_ONLY
 
@@ -302,7 +369,7 @@ pub fn build_static_characteristics(facing_front: bool, orientation: i32) -> Vec
 
     // JPEG
     b.add_i32(TAG_JPEG_AVAILABLE_THUMBNAIL_SIZES, &[0, 0, 320, 240]);
-    b.add_i32(TAG_JPEG_MAX_SIZE, &[2 * 1024 * 1024]);
+    b.add_i32(TAG_JPEG_MAX_SIZE, &[profile.jpeg_max_size.max(512 * 1024)]);
 
     // Request capabilities
     b.add_u8(TAG_REQUEST_AVAILABLE_CAPABILITIES, &[0]); // BACKWARD_COMPATIBLE
@@ -558,5 +625,21 @@ mod tests {
         // Second sorted entry is tag 10 (1 byte -> inline)
         assert_eq!(read_u32(&bytes, entries_offset + ENTRY_SIZE), 10);
         assert_eq!(bytes[entries_offset + ENTRY_SIZE + 8], 7);
+    }
+
+    #[test]
+    fn find_i32_tag_reads_jpeg_orientation() {
+        let defaults = build_default_request_settings(2);
+        assert_eq!(find_i32_tag(&defaults, TAG_JPEG_ORIENTATION), Some(0));
+
+        let mut b = MetadataBuilder::new();
+        b.add_i32(TAG_JPEG_ORIENTATION, &[90]);
+        let bytes = b.build();
+        assert_eq!(find_i32_tag(&bytes, TAG_JPEG_ORIENTATION), Some(90));
+
+        let mut b2 = MetadataBuilder::new();
+        b2.add_i32(TAG_JPEG_ORIENTATION, &[270]);
+        let bytes2 = b2.build();
+        assert_eq!(find_i32_tag(&bytes2, TAG_JPEG_ORIENTATION), Some(270));
     }
 }
