@@ -1,0 +1,695 @@
+{
+  "format": 1,
+  "sources": {
+    "android.apex": {
+      "repository": "platform/system/apex",
+      "commit": "9921a73777f97def1d8851dd0a1529f1c45bcc72",
+      "directory": "apexd/aidl/android/apex",
+      "blobs": {
+        "ApexInfo.aidl": "aa2ae95e6d035ce4339c884e48f5f8dd2b0ebddb",
+        "ApexInfoList.aidl": "b048a85facc79bc227adab87a580cf8162bbcc22",
+        "ApexSessionInfo.aidl": "65da11353a6b6719e06b7a59319d72e30033d049",
+        "ApexSessionParams.aidl": "942f5aadc6738d8f24c508aa5b0b1c0effd59d80",
+        "CompressedApexInfo.aidl": "48015bd0aa12439f02aee2c8f22913e26e66cbf0",
+        "CompressedApexInfoList.aidl": "e1620bd1831ee783872640980b0161f9a8a6b34c",
+        "IApexService.aidl": "32be9ec7274817cf6d78a3bce6c69921948d0672"
+      }
+    },
+    "android.hardware.camera.common": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "camera/common/aidl/aidl_api/android.hardware.camera.common/1/android/hardware/camera/common",
+      "version": 1,
+      "hash": "d1a423213d80e15de2b10e54d908ac5c29644fef",
+      "blobs": {
+        "CameraDeviceStatus.aidl": "a53a91488477c3903829021c8e04f62d65feb4de",
+        "CameraMetadataType.aidl": "287dea3ffcddb9a648b2475b57be6027b3c08aee",
+        "CameraResourceCost.aidl": "467f4510afa2140ad0444c9f78f52ff59b02050b",
+        "Status.aidl": "86589276e7842da99371cdd61e6557f2aad53e4e",
+        "TagBoundaryId.aidl": "cd5048347ecb7b41cc11b73830f3a057744cac6c",
+        "TorchModeStatus.aidl": "cb1a2ae3d32abc7851978168fc1ab56989f8d57a",
+        "VendorTag.aidl": "b8b4ef4a38cb67d70b23e27d38297acbe56901ab",
+        "VendorTagSection.aidl": "140fba45453a46966e3b1c2cb9d48ea1df345cad"
+      }
+    },
+    "android.hardware.camera.device": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "camera/device/aidl/aidl_api/android.hardware.camera.device/1/android/hardware/camera/device",
+      "version": 1,
+      "hash": "ef5889d8da1473ff5dfc481b9ce32a3f173ea048",
+      "imports": [
+        "android.hardware.common-V2",
+        "android.hardware.common.fmq-V1",
+        "android.hardware.camera.common-V1",
+        "android.hardware.camera.metadata-V1",
+        "android.hardware.graphics.common-V6"
+      ],
+      "blobs": {
+        "BufferCache.aidl": "9439172d6b02b44080432cd5893e63edef4eb70d",
+        "BufferRequest.aidl": "c40a24aa79a3473cff4249dd80bc52b769f93e6e",
+        "BufferRequestStatus.aidl": "72fb61ba29ee632bdc0e8f7e3e4481b87e67d2ff",
+        "BufferStatus.aidl": "43a2b35e74a38664fcf80b1a6fbc79fbc6b9ad22",
+        "CameraBlob.aidl": "520181c87fc6add1341aba22240ace48f1e13299",
+        "CameraBlobId.aidl": "632499d55d4fafe0858ad10771f622d95dcc4803",
+        "CameraMetadata.aidl": "b96d69e1b8a1b29d8585d290fe35e1c5816ee9d4",
+        "CameraOfflineSessionInfo.aidl": "1ad8e115c80c788bfdc93025e48dd7bd94bf02a4",
+        "CaptureRequest.aidl": "6b5b256571e8f080b6beeee150b868110c3fb902",
+        "CaptureResult.aidl": "a820e2c4633d7a16ab8450925346a76c11fa47cb",
+        "ErrorCode.aidl": "2f9887a7a521636a81e7b5ba9869b1c66fb4091e",
+        "ErrorMsg.aidl": "b2e9512bbfd10e8a971caf3a8b92428f1661b000",
+        "HalStream.aidl": "a5784bcf32eab4592abe0b8669cb1aa2472ef563",
+        "ICameraDevice.aidl": "51c60676beefbc89baa0a0cd7e2bddad3d7ea216",
+        "ICameraDeviceCallback.aidl": "7b79c6c87ae1aeef9a44db990a74e65d2fe11e96",
+        "ICameraDeviceSession.aidl": "2196d37a6c6f051c2cd9988682875d5c413de3dc",
+        "ICameraInjectionSession.aidl": "80f74f331cec4b9b697f769edfd94c634f025a5a",
+        "ICameraOfflineSession.aidl": "727d856fc8c25e9e6c362bbf6e8dde028e032a6b",
+        "NotifyMsg.aidl": "3ad7e52e6395896c9676c9ed765e36b648abf90b",
+        "OfflineRequest.aidl": "6e6f29d6fc3771e31334aa8e9da55c865eb46d51",
+        "OfflineStream.aidl": "54cb1fed0ebee855a6f94223ff58b87e03061e78",
+        "PhysicalCameraMetadata.aidl": "3d66ab87138f0189982ee4fd8658feabc9acc3b6",
+        "PhysicalCameraSetting.aidl": "a6c241d453df681bc42d9ae52aa55160c0f530f0",
+        "RequestTemplate.aidl": "b70b8997d9856747672e5c2e5b0441a8f002309b",
+        "ShutterMsg.aidl": "ce059ac0db4d71bcb08dbd39071da939623aeddb",
+        "Stream.aidl": "d2f295a1601350b53058e29d99b6357c5a10fb93",
+        "StreamBuffer.aidl": "8fabf032db469ae6181d9fc0a88c16ff869a3c1e",
+        "StreamBufferRequestError.aidl": "f4501496359dbb852077a6daea8994805e669053",
+        "StreamBufferRet.aidl": "3998cc34fad78f095abf6f1e1efc87a591fc84d8",
+        "StreamBuffersVal.aidl": "bebc9fcced11219fe675ba2d87a662382f1acb4d",
+        "StreamConfiguration.aidl": "f3405780befdb834446fef9b3d993a66f1f66a48",
+        "StreamConfigurationMode.aidl": "bdef41209dc006fbc2903b0da632e7d3b91f8a98",
+        "StreamRotation.aidl": "2ef4274f88b287624e516d583b3392f968016559",
+        "StreamType.aidl": "0f13fe8be708112dc6819c2134576ecb07769b57"
+      }
+    },
+    "android.hardware.camera.metadata": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "camera/metadata/aidl/aidl_api/android.hardware.camera.metadata/1/android/hardware/camera/metadata",
+      "version": 1,
+      "hash": "070719d32c4dd88360ee5ccc25f70280374a0a89",
+      "blobs": {
+        "AutomotiveLensFacing.aidl": "14ad26e08afdb4758306b844b5e02cd714cbc768",
+        "AutomotiveLocation.aidl": "5417bdbf445b3e301ffc0e710c55d618079b03b5",
+        "BlackLevelLock.aidl": "dcefa2f6975d02c3ff5ed103c11243abeb1b7a3e",
+        "CameraMetadataSection.aidl": "8bed156d8f67e6f43bdfa0cc59a8a4de6ce0fd44",
+        "CameraMetadataSectionStart.aidl": "17253476989fb8e9137fb7b322b057837648d214",
+        "CameraMetadataTag.aidl": "9bb55d27df357173a91cea30b2170b3a6af46ded",
+        "ColorCorrectionAberrationMode.aidl": "d04ffe390676045e16f69149d70e26485cd2e86e",
+        "ColorCorrectionMode.aidl": "219c802bb84018a8685794647f23e57d22d2584c",
+        "ControlAeAntibandingMode.aidl": "84fd718c53071cb5184bc0acd51bbf45575fd97c",
+        "ControlAeLock.aidl": "f825f112a14acb11169040f46226448861684bc9",
+        "ControlAeLockAvailable.aidl": "df7924ed4993a5edd29309e07a81d66d287ec20d",
+        "ControlAeMode.aidl": "75a3486b3722a3207b4fea5779d2fdc907c4e606",
+        "ControlAePrecaptureTrigger.aidl": "4678e018804a6bf284721344aefb8c22b588e3bf",
+        "ControlAeState.aidl": "3be64ea802715c9c48e42c214e990a3f81d015bc",
+        "ControlAfMode.aidl": "155d3c9f929fdc71f42f32efe9330ad5f565d77d",
+        "ControlAfSceneChange.aidl": "4b31c84fb294d233f84ef7b093251e77be5beb3b",
+        "ControlAfState.aidl": "4aac8c8a9d7827b5536874923f0f57a65befa253",
+        "ControlAfTrigger.aidl": "3fbf94b7244fa80be6b43fc7c96ee7d88db4d575",
+        "ControlAwbLock.aidl": "0e297a51a37827164d495594c5ac199a97767261",
+        "ControlAwbLockAvailable.aidl": "d471d190bd35d27f01d4ebdf1e3d44858220aa17",
+        "ControlAwbMode.aidl": "a3463f835f0f5bba244856216abfdf5450df1626",
+        "ControlAwbState.aidl": "f1b0e40d2b83bb81b514f2ce0714f7fa5197426d",
+        "ControlCaptureIntent.aidl": "283bb1be026105bd54544154d1dbe44abd0bf6fb",
+        "ControlEffectMode.aidl": "911223dcf3414c97e4e2fe144c9623f2b15d938d",
+        "ControlEnableZsl.aidl": "920def7c2006f3aa304500b9c9635ba495f22d58",
+        "ControlExtendedSceneMode.aidl": "2655d6144a2e67da51a05d7dd4cd6bdb2f5ac94c",
+        "ControlMode.aidl": "f58491e5366649a62c6cf4dc4f965198d114dc3d",
+        "ControlSceneMode.aidl": "994bbf3aa777ea9c24c61608b024cda538f429c5",
+        "ControlVideoStabilizationMode.aidl": "b3b24f750bf3b7867f4cbcaf56619b7bd6a39372",
+        "DemosaicMode.aidl": "26874a2f851735db77157fe008a0bbe1fc80281e",
+        "DepthAvailableDepthStreamConfigurations.aidl": "6a154ca0c997017c22862d561c852710b0dd9564",
+        "DepthAvailableDepthStreamConfigurationsMaximumResolution.aidl": "23d6589a1cec8e939f2dbb01ccfed282ea38a21a",
+        "DepthAvailableDynamicDepthStreamConfigurations.aidl": "f3ca03964f7957997ad0ac8ca567ba9df78c8f15",
+        "DepthAvailableDynamicDepthStreamConfigurationsMaximumResolution.aidl": "46a4ce61e6991fcb3a76b102e0d7dfc96dc0ee70",
+        "DepthDepthIsExclusive.aidl": "f5fc218318633a8cff459a7da804e1cf75abafca",
+        "DistortionCorrectionMode.aidl": "46327e0beaf4248d36c2b907ee96bc35105fb2de",
+        "EdgeMode.aidl": "4b02e194bc3d7944ea34e527fa961f220694ce5b",
+        "FlashInfoAvailable.aidl": "10d07a5c9669dc51d32ea1050e097586c67d4e28",
+        "FlashMode.aidl": "1ab056067e5ad1660161c01a21ff9d63189860d1",
+        "FlashState.aidl": "a571e6608d9a1475ea90c6956b343491efb41760",
+        "HeicAvailableHeicStreamConfigurations.aidl": "d92c2db86d5aa0b89a9af11d85c1c04d43ae6fb5",
+        "HeicAvailableHeicStreamConfigurationsMaximumResolution.aidl": "f02cf588bf303ad9aa3a2a7d6c62299a0793c6be",
+        "HeicInfoSupported.aidl": "ae5a8e784ecd83dd94253098fceae869b3eb53bc",
+        "HotPixelMode.aidl": "1248c6040f6fe620be0b3413cf72b7762c2617ee",
+        "InfoSupportedBufferManagementVersion.aidl": "1272f27944813de38ce20635919d3e29acf8e13d",
+        "InfoSupportedHardwareLevel.aidl": "8ae39b09844a0ad4b08861abae69d459f1949c90",
+        "LedAvailableLeds.aidl": "da558d205653d10bea15c5137296e7fc2153d591",
+        "LedTransmit.aidl": "658b3cd3b2e1821a4658b1f2bf2077edc6407f72",
+        "LensFacing.aidl": "4db987bc6737ca3371e88bd29966f760ad3931b8",
+        "LensInfoFocusDistanceCalibration.aidl": "d83d67f103b34ddea4e75e51d70a0ee1b762b2fc",
+        "LensOpticalStabilizationMode.aidl": "f2f039c39a3ed6cb31e1d69e281a4d02fa393d63",
+        "LensPoseReference.aidl": "b2d837a0ff310b617b8b288d773e93d668f886df",
+        "LensState.aidl": "4b15b0fe2026dc451e3e938e71b55926d5fa2195",
+        "LogicalMultiCameraSensorSyncType.aidl": "224a7fab64e3909ae963598d466d07371d1321b3",
+        "NoiseReductionMode.aidl": "ed0ebc164a4c70dc71c1de5af8c67ea3c1576f26",
+        "QuirksPartialResult.aidl": "d217fe805587f9af4de372866c8f316dd763d665",
+        "RequestAvailableCapabilities.aidl": "8dc2aa2010be125c11e35082a626738fe14c494a",
+        "RequestAvailableDynamicRangeProfilesMap.aidl": "16e38ba90f0f5c7b1ec2eb07b7be8d30061efd0d",
+        "RequestMetadataMode.aidl": "90fba00fe0787ab9a4faf1863a6b260ad00953d3",
+        "RequestType.aidl": "4f38cfbb4d9f4761d09e625162a6d9ab943006e8",
+        "ScalerAvailableFormats.aidl": "41fd2c234004948f1c0fc8b832008a34dd02eb7d",
+        "ScalerAvailableRecommendedStreamConfigurations.aidl": "85daa858497bd239e0ee1dc03060a54769216306",
+        "ScalerAvailableStreamConfigurations.aidl": "1515ad5552797b3ae3010869ff8bf89b05565c7d",
+        "ScalerAvailableStreamConfigurationsMaximumResolution.aidl": "b9c3374e907433ca9088814627b2e84b46b5c292",
+        "ScalerAvailableStreamUseCases.aidl": "bfa4f1ae8b0f1594053bcc371f556ce3c92e9fcc",
+        "ScalerCroppingType.aidl": "0487196937d1546f44621cd70ec167fff6837022",
+        "ScalerMultiResolutionStreamSupported.aidl": "711243f58c8d4ddcfee85c178008ddbcf14cc4c0",
+        "ScalerPhysicalCameraMultiResolutionStreamConfigurations.aidl": "50bc09780e862fe5a3a8885e641abcc95ea4804e",
+        "ScalerRotateAndCrop.aidl": "3b9c5b8ef9eaae120d045a36fd92b476b2cb3e8f",
+        "SensorInfoColorFilterArrangement.aidl": "3400233f0c44e3f1a5618063364bb48b541128b0",
+        "SensorInfoLensShadingApplied.aidl": "c8faaee8bcd221bd85ff2fdddc20bf3c27efc729",
+        "SensorInfoTimestampSource.aidl": "2a4b3dd08b668b73530a126a2e851d8af620891a",
+        "SensorPixelMode.aidl": "e0214341cf5bc536d49549486a7caf5d1d598cb8",
+        "SensorRawBinningFactorUsed.aidl": "a1f0c5fed59a20eae6ab2ef6e0ae32b3ccfdeacb",
+        "SensorReferenceIlluminant1.aidl": "cd22d2e35dadf728cfe857fadc4121c569791359",
+        "SensorTestPatternMode.aidl": "3f49b9a731f3495a6c3430d13bfdb68fc60113a4",
+        "ShadingMode.aidl": "a2d2a320fc565ba7bd7ce40b21749cd756cac220",
+        "StatisticsFaceDetectMode.aidl": "1c65f990be3fb689bdf7a5705aa37938b53b3649",
+        "StatisticsHistogramMode.aidl": "39a013e32f1635c09fd0d63c63f552c2a6cecd72",
+        "StatisticsHotPixelMapMode.aidl": "3a8c6c2a03d7fe53f49d74f38ba9c663bcfee7e4",
+        "StatisticsLensShadingMapMode.aidl": "cc280caca691c5cf9d6288ac991606686fdf8a63",
+        "StatisticsOisDataMode.aidl": "6607037cb9ab6b6730745a11dfac5edf055630a3",
+        "StatisticsSceneFlicker.aidl": "bc286c36cda33d5716d2791c038db6427e21719c",
+        "StatisticsSharpnessMapMode.aidl": "774a43a76da79cc107357941b4f0ca83855e61df",
+        "SyncFrameNumber.aidl": "12ccbb9479bd1fe21c2dd5dfe9f6f8b6c3fc1662",
+        "SyncMaxLatency.aidl": "e0116e7117e8f9f732a475517a8ad4c96223d41d",
+        "TonemapMode.aidl": "728b2987ee89c48ba711f8c83010d2ca65162210",
+        "TonemapPresetCurve.aidl": "fc2e39bc3e60b8ca59a597fd9e44b2fc3b5bfce4"
+      }
+    },
+    "android.hardware.camera.provider": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "camera/provider/aidl/aidl_api/android.hardware.camera.provider/1/android/hardware/camera/provider",
+      "version": 1,
+      "hash": "5904a53ea55472ca9b45b731cb148c65d1090ba5",
+      "imports": [
+        "android.hardware.camera.device-V1",
+        "android.hardware.camera.common-V1"
+      ],
+      "blobs": {
+        "CameraIdAndStreamCombination.aidl": "df77c40a289ba28773b8807e4ded163f99da0742",
+        "ConcurrentCameraIdCombination.aidl": "334fb2c8270a12eae9d7771f30c541f9e6e9b426",
+        "ICameraProvider.aidl": "c15bdee62b67fd16728b5662619c3b3bed36c8cd",
+        "ICameraProviderCallback.aidl": "d3c53f5bc22934d807de7c9b77ed2414fa6f1f97"
+      }
+    },
+    "android.hardware.common": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "common/aidl/aidl_api/android.hardware.common/2/android/hardware/common",
+      "version": 2,
+      "hash": "c32ddfdeb69c6e4a8a45519e6f9a39c4b66fd99f",
+      "blobs": {
+        "Ashmem.aidl": "a4380315c9a9c71c233fb71be949e4f51019f568",
+        "MappableFile.aidl": "394ea8ff077ff5d4fa73282d5abfea5c762ae3c2",
+        "NativeHandle.aidl": "2ed5c0b22d3a6228902e47c1b4b8bd76c9223f62"
+      }
+    },
+    "android.hardware.common.fmq": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "common/fmq/aidl/aidl_api/android.hardware.common.fmq/1/android/hardware/common/fmq",
+      "version": 1,
+      "hash": "6a780550f6e6965d6969fd7964c3ca81b6b0ccdf",
+      "previousHashes": [
+        "12cf0ce8614557cc0efe73bdf011f5193f7a8653"
+      ],
+      "imports": [
+        "android.hardware.common-V2"
+      ],
+      "blobs": {
+        "GrantorDescriptor.aidl": "0430c6e65c769f953977d955e96f37be3495a348",
+        "MQDescriptor.aidl": "ab3af0f5d0ab57d0f2f09697facfc0c932f0274c",
+        "SynchronizedReadWrite.aidl": "72bab1c6e26a794857a7f1b85f9d90fa5f97914e",
+        "UnsynchronizedWrite.aidl": "f3086881cb915d6132192e908f982e1066743df4"
+      }
+    },
+    "android.hardware.gatekeeper": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "gatekeeper/aidl/aidl_api/android.hardware.gatekeeper/1/android/hardware/gatekeeper",
+      "version": 1,
+      "hash": "d877e8a1608a00fd9068bcd7e69ea480a7ea17f0",
+      "imports": [
+        "android.hardware.security.keymint-V4"
+      ],
+      "blobs": {
+        "GatekeeperEnrollResponse.aidl": "ae64ffce5a1276a0fb259b1fb542fabba9937452",
+        "GatekeeperVerifyResponse.aidl": "f55da302d2a2a52730faae45b04be57551de8c9d",
+        "IGatekeeper.aidl": "ab74615a3baa50cf3f191ab58895d8eed9a155d0"
+      }
+    },
+    "android.hardware.graphics.composer3": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "graphics/composer/aidl/aidl_api/android.hardware.graphics.composer3/2/android/hardware/graphics/composer3",
+      "version": 2,
+      "hash": "b6d53bcf537cbe89633b1622e2b065ea17291234",
+      "imports": [
+        "android.hardware.graphics.common-V6",
+        "android.hardware.common-V2"
+      ],
+      "blobs": {
+        "Buffer.aidl": "a33ad23323838cc66c87541fc7b7de77d2c63c19",
+        "Capability.aidl": "f02f8aaa776d6518227d953d7c2a393a4091fec7",
+        "ChangedCompositionLayer.aidl": "7e47ba8b5efb11c94f3eb73e6e18b9196b8d5922",
+        "ChangedCompositionTypes.aidl": "9a5ca9700da2fa0601d906e9b7ec8817b6bed498",
+        "ClientTarget.aidl": "7632707ec2ae198cbfb76f838a2bbdd9fae37496",
+        "ClientTargetProperty.aidl": "d34d1b0ab88303ac3c3c998bc2337ab005741c62",
+        "ClientTargetPropertyWithBrightness.aidl": "8fb6933c95023294e7153fe649dd6bca28eab06c",
+        "ClockMonotonicTimestamp.aidl": "480a85c27f26e26ec10c3868442b1d1c26f0656b",
+        "Color.aidl": "822290908effe3c889938f40d647ba8518e20051",
+        "ColorMode.aidl": "53852b62703b3f6583feffd602ec1c76a0064be8",
+        "CommandError.aidl": "103bfdc6899187b5628ac8261770e829d47fb4aa",
+        "CommandResultPayload.aidl": "6892f061806d92acb4a9f69b989c1f7e6ab987bd",
+        "Composition.aidl": "34d6822148b776bdc1f7c6972cdc13632c75644a",
+        "ContentType.aidl": "d87b7670dd599f3603804ef20a8a83068c6d86e1",
+        "DimmingStage.aidl": "44457f8ec1911ca75b1a76ca7a9cb13f37e8b7ad",
+        "DisplayAttribute.aidl": "8454c40dbe3d62b7de3c11e29d03dc27b3e1c2f6",
+        "DisplayBrightness.aidl": "e765189b96ff8032743caced34cafc12cb975652",
+        "DisplayCapability.aidl": "6eba887aef5e5f1802fdbb0c6c97954af9d80e88",
+        "DisplayCommand.aidl": "662240e96ba835e344caac2ed18061acb14a0e89",
+        "DisplayConnectionType.aidl": "640f82a0cdfe573565370df4cda76403909a7721",
+        "DisplayContentSample.aidl": "c62453634f8908a273821b366264f51728fc4d20",
+        "DisplayContentSamplingAttributes.aidl": "7c6542f52733af85d2cba5e670fdcf0f2a8014a7",
+        "DisplayIdentification.aidl": "a0cc9b097b2227a903cd4f1937b31bcb15b389cb",
+        "DisplayRequest.aidl": "e6db1163989e10da4a4c235c94c058c803c29416",
+        "FormatColorComponent.aidl": "89dae83bbe539df7241d97d7cdc8f2185666b252",
+        "HdrCapabilities.aidl": "80141d3543028198dedae28407a14c7551965893",
+        "IComposer.aidl": "21b9ad88cd68151afdcad91d15ca8b996aa914b5",
+        "IComposerCallback.aidl": "2c08cbeffdd0f5c2fdcccb047eff87ef2fed118f",
+        "IComposerClient.aidl": "cb85a88995a56b7810e8da20b4a3a33f4cd035cd",
+        "LayerBrightness.aidl": "a726cc12bf246c836860ed1c0b1a11c40e712090",
+        "LayerCommand.aidl": "6d32218af1cd657a4ecb19631ae00ef89314d0c1",
+        "OverlayProperties.aidl": "7d31ea3b1e3d01f8b16add069ba5a64a030d8c06",
+        "ParcelableBlendMode.aidl": "f1fee5f376164b84a86b5e1ee8c2388f6f972712",
+        "ParcelableComposition.aidl": "98fbb665e2c552c360c33f12ed127ef1c76a6bb6",
+        "ParcelableDataspace.aidl": "76ecf85b9fce89e1bc74e46c2bdf5179e102b263",
+        "ParcelableTransform.aidl": "b673656438560bce36c6aa10f3a34ea475256b1d",
+        "PerFrameMetadata.aidl": "cd1f3513810a3ceaf90b1eba0697c8255b2b47c7",
+        "PerFrameMetadataBlob.aidl": "c1e74d9e3dc55bf6ac2aa48da1d088d21aa4189a",
+        "PerFrameMetadataKey.aidl": "10a7deef0a96316005f30c4d3ae854a6b80d37a7",
+        "PlaneAlpha.aidl": "c48c2a8a34336258ea5bb9891d896fcd8e7f06ad",
+        "PowerMode.aidl": "f587d4dfa8e39d2befdeed92d04fa2d4fd856bfd",
+        "PresentFence.aidl": "3bb09cdb34022964b5d15073c9b77ffb994ab7e0",
+        "PresentOrValidate.aidl": "dbfac2259df7ef4f71d8252de601a2468b7a094e",
+        "ReadbackBufferAttributes.aidl": "bb51bdc04a703dd0215e7c859097fe3aab585be4",
+        "RefreshRateChangedDebugData.aidl": "2b9801a4aa4c8eb0e60b8e9299843612b13f66eb",
+        "ReleaseFences.aidl": "d62366125000faa295f040039e563374ffd294f5",
+        "RenderIntent.aidl": "5670c106555550ca07da61a0a6f9d12cdbae07a0",
+        "VirtualDisplay.aidl": "886be2e3d0526899228a4e6d8a363824563bfd5d",
+        "VsyncPeriodChangeConstraints.aidl": "df38c11f5851e6f233e68747262b00b9b4050a0d",
+        "VsyncPeriodChangeTimeline.aidl": "9fb3999e3e0ca7a7049497288850165a42cc8a26",
+        "ZOrder.aidl": "ea96ea3a69db4f9c1ffab81a7ec77097fd906c6a"
+      }
+    },
+    "android.hardware.health": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "health/aidl/aidl_api/android.hardware.health/4/android/hardware/health",
+      "version": 4,
+      "hash": "c8d014c7bb950af538396f3e5a409c69b7b9335c",
+      "blobs": {
+        "BatteryCapacityLevel.aidl": "4d705887e5ba153997630aad3aa6f0f3bb60d3b1",
+        "BatteryChargingPolicy.aidl": "42fbf950904b41a0175fba3cbec38221b0833348",
+        "BatteryChargingState.aidl": "e21eb2813339faa76a84f69c94ad52b77b5edb0c",
+        "BatteryHealth.aidl": "8d13198440d4d017b6cdd3361c30e51c1a804c4c",
+        "BatteryHealthData.aidl": "089c8ac3ae5e60f663c2c63880f07a45d1d1d123",
+        "BatteryPartStatus.aidl": "93037679758bc85a2095ab055d007f59ce85c904",
+        "BatteryStatus.aidl": "340b2ecc3f2401013c442b07068a85e3f9cc9e89",
+        "DiskStats.aidl": "5aa58900bb3544c8853751cef35f9192baf98e23",
+        "HealthInfo.aidl": "d993040a3e55a286105fef4d5dd5600f77ce9450",
+        "HingeInfo.aidl": "b3c38ad54f6e6b93fd2061142d4db1718117a848",
+        "IHealth.aidl": "e919f1485eba5c5b15c92dcd15ea2d0b678664fc",
+        "IHealthInfoCallback.aidl": "1b6366fa7a29dba4637ea6598c9d6694db7135cb",
+        "StorageInfo.aidl": "eaae5a611049de99505a2cf9cc5a439d3616d0c9"
+      }
+    },
+    "android.hardware.security.keymint": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "security/keymint/aidl/aidl_api/android.hardware.security.keymint/4/android/hardware/security/keymint",
+      "version": 4,
+      "hash": "a05c8079586139db45b0762a528cdd9745ad15ce",
+      "imports": [
+        "android.hardware.security.secureclock-V1"
+      ],
+      "blobs": {
+        "Algorithm.aidl": "6da124f6016053d934c544550dbaa517d4e9b858",
+        "AttestationKey.aidl": "90f2e6ee5474d997c9302215c9cd4a25c7edb733",
+        "BeginResult.aidl": "c952a3152a376bbecbe40c54e58ffa5c48d7664b",
+        "BlockMode.aidl": "004988326b4c19c32f3bc89e2b073fcd73e5d0b5",
+        "Certificate.aidl": "645f0a72ee62bbb051260f37162d452ea7c75fd1",
+        "Digest.aidl": "0df709609f3778ab2818368385d3a50a9487e52f",
+        "EcCurve.aidl": "ffc7efe0e7c240eb28e2abad235173fd3d46a040",
+        "ErrorCode.aidl": "71d3651f981b5afc672e6609faefb90f0262034b",
+        "HardwareAuthToken.aidl": "2e07924382f5045adcf1229ab5789f73abff1ef9",
+        "HardwareAuthenticatorType.aidl": "eb4f6215b7e336c8b0aee182ce6145ca9092af07",
+        "IKeyMintDevice.aidl": "e6d2fdf0a3d54a0a585266e78381f9e046cb0067",
+        "IKeyMintOperation.aidl": "4ab4ffed1162d79ed0ee2b1a6a3be484973496be",
+        "KeyCharacteristics.aidl": "008381f2828f650eb6cf132c597d3585519b8aae",
+        "KeyCreationResult.aidl": "9f77d3e3d55dcec73c1e02d0a1cb5a37b05e63c5",
+        "KeyFormat.aidl": "9560d8d2b5303dc4949dbd34aa17b60e3fcba31f",
+        "KeyMintHardwareInfo.aidl": "2113e42a8ece6242b5cefc706ad420df53f80292",
+        "KeyOrigin.aidl": "4b3c659ffe661cf74483342cc80b2e31792d8fc3",
+        "KeyParameter.aidl": "c5a1e011d218f5a4fce6047e832901280cf79539",
+        "KeyParameterValue.aidl": "7a0b074fe555683f84a334b03cba59413573f440",
+        "KeyPurpose.aidl": "b84bec1fc0b790c5811254265179eb18710cdc81",
+        "PaddingMode.aidl": "dba4a8a06e2a902a64c854d960c421bab70d709f",
+        "SecurityLevel.aidl": "0d278e0af9d9d38ef00d15fc936a8d158ef44feb",
+        "Tag.aidl": "79341ee2ad1a38860e5856a2217f5e52e5d84f9a",
+        "TagType.aidl": "ca19e7ee27eac6867ef34ed6d50250bf07522515"
+      }
+    },
+    "android.hardware.security.secureclock": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "security/secureclock/aidl/aidl_api/android.hardware.security.secureclock/1/android/hardware/security/secureclock",
+      "version": 1,
+      "hash": "cd55ca9963c6a57fa5f2f120a45c6e0c4fafb423",
+      "blobs": {
+        "ISecureClock.aidl": "4ecc1e443034bc35d593ba6a4b57117bc3c425d5",
+        "TimeStampToken.aidl": "d105ac8f6c9f2eae3a810514656c223da65d6d7b",
+        "Timestamp.aidl": "2e0e389d9e5ea4bb10c203c78db96b39383f4ea8"
+      }
+    },
+    "android.hardware.security.sharedsecret": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "security/sharedsecret/aidl/aidl_api/android.hardware.security.sharedsecret/1/android/hardware/security/sharedsecret",
+      "version": 1,
+      "hash": "aea3745b559d2977f0676952e510fb0547a52140",
+      "blobs": {
+        "ISharedSecret.aidl": "e76efe7f5da3bc7968a00fabd84ba268431a2ca9",
+        "SharedSecretParameters.aidl": "e15fd49aa6bee2647b36d0c602b452876aacf42f"
+      }
+    },
+    "android.hardware.sensors": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "sensors/aidl/aidl_api/android.hardware.sensors/3/android/hardware/sensors",
+      "version": 3,
+      "hash": "b051523be857524c99057b69f253a7d0bd295400",
+      "imports": [
+        "android.hardware.common-V2",
+        "android.hardware.common.fmq-V1"
+      ],
+      "blobs": {
+        "AdditionalInfo.aidl": "a35b54ca385fac81a07d8650000e6e480ee354ba",
+        "DynamicSensorInfo.aidl": "0c9a493a91ebae64b045cbe73a3d85238855cc25",
+        "Event.aidl": "4f49002fce80532a772b1bad6d82893e377f4213",
+        "ISensors.aidl": "0566a64c3cca537a71b9adfb9e91e5f42d00b4d9",
+        "ISensorsCallback.aidl": "78ab56711bd567be0fa6630ca7d19a8ebc301735",
+        "SensorInfo.aidl": "677e6c4e39832a56d232569abaead287bce929e6",
+        "SensorStatus.aidl": "f401dac04cf1fa8380efc0a4de659323e2c27a8c",
+        "SensorType.aidl": "9332c63af5f3320997fd349cfc707b108eaf12be"
+      }
+    },
+    "android.hardware.thermal": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "thermal/aidl/aidl_api/android.hardware.thermal/3/android/hardware/thermal",
+      "version": 3,
+      "hash": "4c4fc474c40b64963eb8d78b713b1095fecd72f0",
+      "blobs": {
+        "CoolingDevice.aidl": "7e1aed7e3c81813b28add544af473374d3fa477a",
+        "CoolingType.aidl": "5e88aa056cdeb84cbc9459e3d51ee8d6810c7369",
+        "ICoolingDeviceChangedCallback.aidl": "ea75b1c8a90fd679bfc5cdcb6e67561da1375dbd",
+        "IThermal.aidl": "3cff780092b6cc90e19fdc3d98f10e7d234b0cd4",
+        "IThermalChangedCallback.aidl": "779544b8cdcecc1482b1aef97625f537bad4ff9e",
+        "Temperature.aidl": "ce70ab844f26f18ae89ce4b4ba6d8a6f3f37c738",
+        "TemperatureThreshold.aidl": "a384d19600776a79c7cd8eb6163c7e71cede5254",
+        "TemperatureType.aidl": "665a36e8b184008d6994a8bfe3af572099050c35",
+        "ThrottlingSeverity.aidl": "183344d45bc770b6852604930c8cdb695f87383d"
+      }
+    },
+    "android.hardware.vibrator": {
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "vibrator/aidl/aidl_api/android.hardware.vibrator/2/android/hardware/vibrator",
+      "version": 2,
+      "hash": "ea8742d6993e1a82917da38b9938e537aa7fcb54",
+      "blobs": {
+        "ActivePwle.aidl": "de3ad3c032a48d29417ce096862b85b33097e3d7",
+        "Braking.aidl": "d38c584d76e9b8524b14bf56780036da831061a6",
+        "BrakingPwle.aidl": "fa7b43abd09cb4be2dcbb47b641a1e0459b00b43",
+        "CompositeEffect.aidl": "679c82cc3bab7fe8956147a8c8a3a99d8d4719e7",
+        "CompositePrimitive.aidl": "50de13fc27b674560fe360681c35c62db067e961",
+        "Effect.aidl": "adf0f2009f702ff0cfabaab0f74b2ef2c619f66d",
+        "EffectStrength.aidl": "af5e15871b466e08e24acb8ee09e397d768b23cd",
+        "IVibrator.aidl": "b7afb663cf7414d09c7272b4f0e2295f37f9e40d",
+        "IVibratorCallback.aidl": "99d6d2290d11e46b386bfaadc99e6dbffc361215",
+        "IVibratorManager.aidl": "290c68d8777c496fcfd4f8becdaf8d29ce282f99",
+        "PrimitivePwle.aidl": "584bcf4a4746779ebd782258aa69ee433df460ec"
+      }
+    },
+    "android.system.suspend": {
+      "repository": "platform/system/hardware/interfaces",
+      "commit": "f3d42be8ff32eb4ff00873bf2762d13c013d314a",
+      "directory": "suspend/aidl/android/system/suspend",
+      "blobs": {
+        "ISuspendCallback.aidl": "530c6b623b14357f8b95fa7fce3d12c82aeb4298",
+        "ISuspendControlService.aidl": "9864dd22e246b49b369902e2237bd26267574dde",
+        "ISystemSuspend.aidl": "defb8cf3d30ff785ef98509be600561282bb2c36",
+        "IWakeLock.aidl": "d305b85afb4b2563c4d7dca9bf3fbbf25bace3e3",
+        "IWakelockCallback.aidl": "8c95a87650d005466c9b6150aff2d313a319e30b",
+        "WakeLockType.aidl": "f78198cc4f8a22a6d5e134c1fe8a196b9946e28a"
+      }
+    },
+    "android.system.suspend.internal": {
+      "repository": "platform/system/hardware/interfaces",
+      "commit": "f3d42be8ff32eb4ff00873bf2762d13c013d314a",
+      "directory": "suspend/aidl/android/system/suspend/internal",
+      "blobs": {
+        "ISuspendControlServiceInternal.aidl": "065d48615b2625034a7fecf9c9f004512436d1fb",
+        "SuspendInfo.aidl": "ea7b5f8d4e9abc5bd2a3950a19a52ceeb6baca5e",
+        "WakeLockInfo.aidl": "34ed45ea37ad1823d31e60a9362b93539a420082",
+        "WakeupInfo.aidl": "d77099a90327349121ef8aaac9b1c761c87c3f7b"
+      }
+    },
+    "android.hardware.graphics.common-V6": {
+      "module": "android.hardware.graphics.common",
+      "repository": "platform/hardware/interfaces",
+      "commit": "5688f7eb1e117ed26e642a695de300b7683acb87",
+      "directory": "graphics/common/aidl/aidl_api/android.hardware.graphics.common/6/android/hardware/graphics/common",
+      "version": 6,
+      "hash": "77f2fb445fe7fefedad217ef45a1151c8e7fdaa8",
+      "imports": [
+        "android.hardware.common-V2"
+      ],
+      "blobs": {
+        "AlphaInterpretation.aidl": "ea60283fe17f87c24216104da272171c629e6507",
+        "BlendMode.aidl": "d1f61beee8d4e85ac546f4a3a50d3a464b906704",
+        "BufferUsage.aidl": "52b2a56cb7ea96592eab55c6f1f082a401ae6f13",
+        "ChromaSiting.aidl": "784fc1798a0f607f21e0f34306d54d8f0523bff8",
+        "ColorTransform.aidl": "f74859b7880c635b0155088b19d42881b02e6eb8",
+        "Compression.aidl": "4f155e19a940a567d1d09e67d5d8e59d8c6d7a4b",
+        "Cta861_3.aidl": "ec90c9c64f63a18e228ecaff93fb705136cfda30",
+        "Dataspace.aidl": "7264a21f31bc41a5045040913bd424d4b295eda4",
+        "DisplayDecorationSupport.aidl": "27eff764325448e1f65d19b02a55659e9ae05648",
+        "DisplayHotplugEvent.aidl": "b18d2bee357cbd305e148b7e8a0a5083fc0868b0",
+        "ExtendableType.aidl": "5ff17752f7c0ab4e12a2711dadc04642e1734a5d",
+        "FRect.aidl": "7972e111e259526f056fd1f2e1049ac5cd871e26",
+        "HardwareBuffer.aidl": "0fe949304cff79e09a9aaadb258e4b9cde02b349",
+        "HardwareBufferDescription.aidl": "70f46a1e6c473a0e861d07c9883b06b81b7b4163",
+        "Hdr.aidl": "71927b6fbf83064d96637a72f20c7feca3312984",
+        "HdrConversionCapability.aidl": "b74f7d7ce55e609cfbf9c58f9cbd55d4862dab8d",
+        "HdrConversionStrategy.aidl": "db785cf63fdf639d20418ef0a217f3b14d87f66d",
+        "Interlaced.aidl": "e04d2ab2bde3a1ac69a9c5deedf2c4c0c01f47b7",
+        "PixelFormat.aidl": "54a9d8dcc9d4e9d5dbc672a5ed1536e81ba08d31",
+        "PlaneLayout.aidl": "a09097511bf13153f9988841b2d484aaadbbf2ea",
+        "PlaneLayoutComponent.aidl": "0768240bf51c25124b7df8e1e3fc2a610d8dab5a",
+        "PlaneLayoutComponentType.aidl": "e3067515fdf2d9283c60e1f841f0a7730d232283",
+        "Point.aidl": "af4705a1e48e1b49428c6498c902dd5797478344",
+        "Rect.aidl": "463a68f973033fc9c9eef54c4ddb8bd29b9137b8",
+        "Smpte2086.aidl": "dce9226c096d874872d5f1daf8f200a2ef3b2845",
+        "StandardMetadataType.aidl": "6e2e1063c397c7803d582ba031ffe442c3f61f56",
+        "Transform.aidl": "dbed57dae6b7644c701c75543ba517be4bad6028",
+        "XyColor.aidl": "e300f25dad81863abe5dfe9ebca592acdf7d827a"
+      }
+    }
+  },
+  "targets": {
+    "services/apexservice/aidl/android/apex": {
+      "source": "android.apex",
+      "files": ["ApexInfo.aidl", "ApexInfoList.aidl", "ApexSessionInfo.aidl", "ApexSessionParams.aidl", "CompressedApexInfo.aidl", "CompressedApexInfoList.aidl", "IApexService.aidl"],
+      "local": {
+        "ApexInfo.aidl": "3906b9288fc4870a5440e8b448d28643d698d52e"
+      }
+    },
+    "services/gatekeeper/gatekeeper-aidl/android/hardware/gatekeeper": {
+      "source": "android.hardware.gatekeeper",
+      "files": ["GatekeeperEnrollResponse.aidl", "GatekeeperVerifyResponse.aidl", "IGatekeeper.aidl"],
+      "checkBinding": true
+    },
+    "services/gatekeeper/gatekeeper-aidl/android/hardware/security/keymint": {
+      "source": "android.hardware.security.keymint",
+      "files": ["Algorithm.aidl", "AttestationKey.aidl", "BeginResult.aidl", "BlockMode.aidl", "Certificate.aidl", "Digest.aidl", "EcCurve.aidl", "ErrorCode.aidl", "HardwareAuthToken.aidl", "HardwareAuthenticatorType.aidl", "IKeyMintDevice.aidl", "IKeyMintOperation.aidl", "KeyCharacteristics.aidl", "KeyCreationResult.aidl", "KeyFormat.aidl", "KeyMintHardwareInfo.aidl", "KeyOrigin.aidl", "KeyParameter.aidl", "KeyParameterValue.aidl", "KeyPurpose.aidl", "PaddingMode.aidl", "SecurityLevel.aidl", "Tag.aidl", "TagType.aidl"],
+      "checkBinding": true
+    },
+    "services/gatekeeper/gatekeeper-aidl/android/hardware/security/secureclock": {
+      "source": "android.hardware.security.secureclock",
+      "files": ["ISecureClock.aidl", "TimeStampToken.aidl", "Timestamp.aidl"],
+      "checkBinding": true
+    },
+    "services/health/health-aidl/android/hardware/health": {
+      "source": "android.hardware.health",
+      "files": ["BatteryCapacityLevel.aidl", "BatteryChargingPolicy.aidl", "BatteryChargingState.aidl", "BatteryHealth.aidl", "BatteryHealthData.aidl", "BatteryPartStatus.aidl", "BatteryStatus.aidl", "DiskStats.aidl", "HealthInfo.aidl", "HingeInfo.aidl", "IHealth.aidl", "IHealthInfoCallback.aidl", "StorageInfo.aidl"],
+      "checkBinding": true
+    },
+    "services/keymint/keymint-aidl/android/hardware/security/keymint": {
+      "source": "android.hardware.security.keymint",
+      "files": ["Algorithm.aidl", "AttestationKey.aidl", "BeginResult.aidl", "BlockMode.aidl", "Certificate.aidl", "Digest.aidl", "EcCurve.aidl", "ErrorCode.aidl", "HardwareAuthToken.aidl", "HardwareAuthenticatorType.aidl", "IKeyMintDevice.aidl", "IKeyMintOperation.aidl", "KeyCharacteristics.aidl", "KeyCreationResult.aidl", "KeyFormat.aidl", "KeyMintHardwareInfo.aidl", "KeyOrigin.aidl", "KeyParameter.aidl", "KeyParameterValue.aidl", "KeyPurpose.aidl", "PaddingMode.aidl", "SecurityLevel.aidl", "Tag.aidl", "TagType.aidl"],
+      "checkBinding": true
+    },
+    "services/keymint/keymint-aidl/android/hardware/security/secureclock": {
+      "source": "android.hardware.security.secureclock",
+      "files": ["ISecureClock.aidl", "TimeStampToken.aidl", "Timestamp.aidl"],
+      "checkBinding": true
+    },
+    "services/keymint/keymint-aidl/android/hardware/security/sharedsecret": {
+      "source": "android.hardware.security.sharedsecret",
+      "files": ["ISharedSecret.aidl", "SharedSecretParameters.aidl"],
+      "checkBinding": true
+    },
+    "services/sensors/sensors-aidl/android/hardware/common": {
+      "source": "android.hardware.common",
+      "files": ["NativeHandle.aidl"],
+      "checkBinding": true
+    },
+    "services/sensors/sensors-aidl/android/hardware/common/fmq": {
+      "source": "android.hardware.common.fmq",
+      "files": ["GrantorDescriptor.aidl", "MQDescriptor.aidl", "SynchronizedReadWrite.aidl", "UnsynchronizedWrite.aidl"],
+      "checkBinding": true
+    },
+    "services/sensors/sensors-aidl/android/hardware/sensors": {
+      "source": "android.hardware.sensors",
+      "files": ["AdditionalInfo.aidl", "DynamicSensorInfo.aidl", "Event.aidl", "ISensors.aidl", "ISensorsCallback.aidl", "SensorInfo.aidl", "SensorStatus.aidl", "SensorType.aidl"],
+      "checkBinding": true
+    },
+    "services/system-suspend/suspend-aidl/android/system/suspend": {
+      "source": "android.system.suspend",
+      "files": ["ISuspendCallback.aidl", "ISuspendControlService.aidl", "ISystemSuspend.aidl", "IWakeLock.aidl", "IWakelockCallback.aidl", "WakeLockType.aidl"],
+      "note": "Exact match to AOSP source files. Rust advertises the V1 hashes of android.system.suspend and android.system.suspend.control."
+    },
+    "services/system-suspend/suspend-aidl/android/system/suspend/internal": {
+      "source": "android.system.suspend.internal",
+      "files": ["ISuspendControlServiceInternal.aidl", "SuspendInfo.aidl", "WakeLockInfo.aidl", "WakeupInfo.aidl"]
+    },
+    "services/thermal/thermal-aidl/android/hardware/thermal": {
+      "source": "android.hardware.thermal",
+      "files": ["CoolingDevice.aidl", "CoolingType.aidl", "ICoolingDeviceChangedCallback.aidl", "IThermal.aidl", "IThermalChangedCallback.aidl", "Temperature.aidl", "TemperatureThreshold.aidl", "TemperatureType.aidl", "ThrottlingSeverity.aidl"],
+      "checkBinding": true
+    },
+    "services/vibrator/vibrator-aidl/android/hardware/vibrator": {
+      "source": "android.hardware.vibrator",
+      "files": ["ActivePwle.aidl", "Braking.aidl", "BrakingPwle.aidl", "CompositeEffect.aidl", "CompositePrimitive.aidl", "Effect.aidl", "EffectStrength.aidl", "IVibrator.aidl", "IVibratorCallback.aidl", "IVibratorManager.aidl", "PrimitivePwle.aidl"],
+      "checkBinding": true
+    },
+    "services/virtual-camera/camera-aidl/android/hardware/camera/common": {
+      "source": "android.hardware.camera.common",
+      "files": ["CameraDeviceStatus.aidl", "CameraMetadataType.aidl", "CameraResourceCost.aidl", "Status.aidl", "TagBoundaryId.aidl", "TorchModeStatus.aidl", "VendorTag.aidl", "VendorTagSection.aidl"],
+      "checkBinding": true
+    },
+    "services/virtual-camera/camera-aidl/android/hardware/camera/device": {
+      "source": "android.hardware.camera.device",
+      "files": ["BufferCache.aidl", "BufferRequest.aidl", "BufferRequestStatus.aidl", "BufferStatus.aidl", "CameraBlob.aidl", "CameraBlobId.aidl", "CameraMetadata.aidl", "CameraOfflineSessionInfo.aidl", "CaptureRequest.aidl", "CaptureResult.aidl", "ErrorCode.aidl", "ErrorMsg.aidl", "HalStream.aidl", "ICameraDevice.aidl", "ICameraDeviceCallback.aidl", "ICameraDeviceSession.aidl", "ICameraInjectionSession.aidl", "ICameraOfflineSession.aidl", "NotifyMsg.aidl", "OfflineRequest.aidl", "OfflineStream.aidl", "PhysicalCameraMetadata.aidl", "PhysicalCameraSetting.aidl", "RequestTemplate.aidl", "ShutterMsg.aidl", "Stream.aidl", "StreamBuffer.aidl", "StreamBufferRequestError.aidl", "StreamBufferRet.aidl", "StreamBuffersVal.aidl", "StreamConfiguration.aidl", "StreamConfigurationMode.aidl", "StreamRotation.aidl", "StreamType.aidl"],
+      "checkBinding": true
+    },
+    "services/virtual-camera/camera-aidl/android/hardware/camera/metadata": {
+      "source": "android.hardware.camera.metadata",
+      "files": ["AutomotiveLensFacing.aidl", "AutomotiveLocation.aidl", "BlackLevelLock.aidl", "CameraMetadataSection.aidl", "CameraMetadataSectionStart.aidl", "CameraMetadataTag.aidl", "ColorCorrectionAberrationMode.aidl", "ColorCorrectionMode.aidl", "ControlAeAntibandingMode.aidl", "ControlAeLock.aidl", "ControlAeLockAvailable.aidl", "ControlAeMode.aidl", "ControlAePrecaptureTrigger.aidl", "ControlAeState.aidl", "ControlAfMode.aidl", "ControlAfSceneChange.aidl", "ControlAfState.aidl", "ControlAfTrigger.aidl", "ControlAwbLock.aidl", "ControlAwbLockAvailable.aidl", "ControlAwbMode.aidl", "ControlAwbState.aidl", "ControlCaptureIntent.aidl", "ControlEffectMode.aidl", "ControlEnableZsl.aidl", "ControlExtendedSceneMode.aidl", "ControlMode.aidl", "ControlSceneMode.aidl", "ControlVideoStabilizationMode.aidl", "DemosaicMode.aidl", "DepthAvailableDepthStreamConfigurations.aidl", "DepthAvailableDepthStreamConfigurationsMaximumResolution.aidl", "DepthAvailableDynamicDepthStreamConfigurations.aidl", "DepthAvailableDynamicDepthStreamConfigurationsMaximumResolution.aidl", "DepthDepthIsExclusive.aidl", "DistortionCorrectionMode.aidl", "EdgeMode.aidl", "FlashInfoAvailable.aidl", "FlashMode.aidl", "FlashState.aidl", "HeicAvailableHeicStreamConfigurations.aidl", "HeicAvailableHeicStreamConfigurationsMaximumResolution.aidl", "HeicInfoSupported.aidl", "HotPixelMode.aidl", "InfoSupportedBufferManagementVersion.aidl", "InfoSupportedHardwareLevel.aidl", "LedAvailableLeds.aidl", "LedTransmit.aidl", "LensFacing.aidl", "LensInfoFocusDistanceCalibration.aidl", "LensOpticalStabilizationMode.aidl", "LensPoseReference.aidl", "LensState.aidl", "LogicalMultiCameraSensorSyncType.aidl", "NoiseReductionMode.aidl", "QuirksPartialResult.aidl", "RequestAvailableCapabilities.aidl", "RequestAvailableDynamicRangeProfilesMap.aidl", "RequestMetadataMode.aidl", "RequestType.aidl", "ScalerAvailableFormats.aidl", "ScalerAvailableRecommendedStreamConfigurations.aidl", "ScalerAvailableStreamConfigurations.aidl", "ScalerAvailableStreamConfigurationsMaximumResolution.aidl", "ScalerAvailableStreamUseCases.aidl", "ScalerCroppingType.aidl", "ScalerMultiResolutionStreamSupported.aidl", "ScalerPhysicalCameraMultiResolutionStreamConfigurations.aidl", "ScalerRotateAndCrop.aidl", "SensorInfoColorFilterArrangement.aidl", "SensorInfoLensShadingApplied.aidl", "SensorInfoTimestampSource.aidl", "SensorPixelMode.aidl", "SensorRawBinningFactorUsed.aidl", "SensorReferenceIlluminant1.aidl", "SensorTestPatternMode.aidl", "ShadingMode.aidl", "StatisticsFaceDetectMode.aidl", "StatisticsHistogramMode.aidl", "StatisticsHotPixelMapMode.aidl", "StatisticsLensShadingMapMode.aidl", "StatisticsOisDataMode.aidl", "StatisticsSceneFlicker.aidl", "StatisticsSharpnessMapMode.aidl", "SyncFrameNumber.aidl", "SyncMaxLatency.aidl", "TonemapMode.aidl", "TonemapPresetCurve.aidl"],
+      "checkBinding": true
+    },
+    "services/virtual-camera/camera-aidl/android/hardware/camera/provider": {
+      "source": "android.hardware.camera.provider",
+      "files": ["CameraIdAndStreamCombination.aidl", "ConcurrentCameraIdCombination.aidl", "ICameraProvider.aidl", "ICameraProviderCallback.aidl"],
+      "checkBinding": true
+    },
+    "services/virtual-camera/camera-aidl/android/hardware/common": {
+      "source": "android.hardware.common",
+      "files": ["NativeHandle.aidl"],
+      "checkBinding": true
+    },
+    "services/virtual-camera/camera-aidl/android/hardware/common/fmq": {
+      "source": "android.hardware.common.fmq",
+      "files": ["GrantorDescriptor.aidl", "MQDescriptor.aidl", "SynchronizedReadWrite.aidl", "UnsynchronizedWrite.aidl"],
+      "checkBinding": true
+    },
+    "services/virtual-camera/camera-aidl/android/hardware/graphics/common": {
+      "source": "android.hardware.graphics.common-V6",
+      "files": ["AlphaInterpretation.aidl", "BlendMode.aidl", "BufferUsage.aidl", "ChromaSiting.aidl", "ColorTransform.aidl", "Compression.aidl", "Cta861_3.aidl", "Dataspace.aidl", "DisplayDecorationSupport.aidl", "DisplayHotplugEvent.aidl", "ExtendableType.aidl", "FRect.aidl", "HardwareBuffer.aidl", "HardwareBufferDescription.aidl", "Hdr.aidl", "HdrConversionCapability.aidl", "HdrConversionStrategy.aidl", "Interlaced.aidl", "PixelFormat.aidl", "PlaneLayout.aidl", "PlaneLayoutComponent.aidl", "PlaneLayoutComponentType.aidl", "Point.aidl", "Rect.aidl", "Smpte2086.aidl", "StandardMetadataType.aidl", "Transform.aidl", "XyColor.aidl"],
+      "checkBinding": true
+    },
+    "services/virtual-camera/camera-aidl/android/hardware/graphics/composer3": {
+      "source": "android.hardware.graphics.composer3",
+      "files": ["Buffer.aidl", "Capability.aidl", "ChangedCompositionLayer.aidl", "ChangedCompositionTypes.aidl", "ClientTarget.aidl", "ClientTargetProperty.aidl", "ClientTargetPropertyWithBrightness.aidl", "ClockMonotonicTimestamp.aidl", "Color.aidl", "ColorMode.aidl", "CommandError.aidl", "CommandResultPayload.aidl", "Composition.aidl", "ContentType.aidl", "DimmingStage.aidl", "DisplayAttribute.aidl", "DisplayBrightness.aidl", "DisplayCapability.aidl", "DisplayCommand.aidl", "DisplayConnectionType.aidl", "DisplayContentSample.aidl", "DisplayContentSamplingAttributes.aidl", "DisplayIdentification.aidl", "DisplayRequest.aidl", "FormatColorComponent.aidl", "HdrCapabilities.aidl", "IComposer.aidl", "IComposerCallback.aidl", "IComposerClient.aidl", "LayerBrightness.aidl", "LayerCommand.aidl", "OverlayProperties.aidl", "ParcelableBlendMode.aidl", "ParcelableComposition.aidl", "ParcelableDataspace.aidl", "ParcelableTransform.aidl", "PerFrameMetadata.aidl", "PerFrameMetadataBlob.aidl", "PerFrameMetadataKey.aidl", "PlaneAlpha.aidl", "PowerMode.aidl", "PresentFence.aidl", "PresentOrValidate.aidl", "ReadbackBufferAttributes.aidl", "RefreshRateChangedDebugData.aidl", "ReleaseFences.aidl", "RenderIntent.aidl", "VirtualDisplay.aidl", "VsyncPeriodChangeConstraints.aidl", "VsyncPeriodChangeTimeline.aidl", "ZOrder.aidl"]
+    },
+    "services/virtual-composer/composer3-aidl/android/hardware/common": {
+      "source": "android.hardware.common",
+      "files": ["Ashmem.aidl", "MappableFile.aidl", "NativeHandle.aidl"]
+    },
+    "services/virtual-composer/composer3-aidl/android/hardware/graphics/common": {
+      "source": "android.hardware.graphics.common-V6",
+      "files": ["AlphaInterpretation.aidl", "BlendMode.aidl", "BufferUsage.aidl", "ChromaSiting.aidl", "ColorTransform.aidl", "Compression.aidl", "Cta861_3.aidl", "Dataspace.aidl", "DisplayDecorationSupport.aidl", "DisplayHotplugEvent.aidl", "ExtendableType.aidl", "FRect.aidl", "HardwareBuffer.aidl", "HardwareBufferDescription.aidl", "Hdr.aidl", "HdrConversionCapability.aidl", "HdrConversionStrategy.aidl", "Interlaced.aidl", "PixelFormat.aidl", "PlaneLayout.aidl", "PlaneLayoutComponent.aidl", "PlaneLayoutComponentType.aidl", "Point.aidl", "Rect.aidl", "Smpte2086.aidl", "StandardMetadataType.aidl", "Transform.aidl", "XyColor.aidl"]
+    },
+    "services/virtual-composer/composer3-aidl/android/hardware/graphics/composer3": {
+      "source": "android.hardware.graphics.composer3",
+      "files": ["Buffer.aidl", "Capability.aidl", "ChangedCompositionLayer.aidl", "ChangedCompositionTypes.aidl", "ClientTarget.aidl", "ClientTargetProperty.aidl", "ClientTargetPropertyWithBrightness.aidl", "ClockMonotonicTimestamp.aidl", "Color.aidl", "ColorMode.aidl", "CommandError.aidl", "CommandResultPayload.aidl", "Composition.aidl", "ContentType.aidl", "DimmingStage.aidl", "DisplayAttribute.aidl", "DisplayBrightness.aidl", "DisplayCapability.aidl", "DisplayCommand.aidl", "DisplayConnectionType.aidl", "DisplayContentSample.aidl", "DisplayContentSamplingAttributes.aidl", "DisplayIdentification.aidl", "DisplayRequest.aidl", "FormatColorComponent.aidl", "HdrCapabilities.aidl", "IComposer.aidl", "IComposerCallback.aidl", "IComposerClient.aidl", "LayerBrightness.aidl", "LayerCommand.aidl", "OverlayProperties.aidl", "ParcelableBlendMode.aidl", "ParcelableComposition.aidl", "ParcelableDataspace.aidl", "ParcelableTransform.aidl", "PerFrameMetadata.aidl", "PerFrameMetadataBlob.aidl", "PerFrameMetadataKey.aidl", "PlaneAlpha.aidl", "PowerMode.aidl", "PresentFence.aidl", "PresentOrValidate.aidl", "ReadbackBufferAttributes.aidl", "RefreshRateChangedDebugData.aidl", "ReleaseFences.aidl", "RenderIntent.aidl", "VirtualDisplay.aidl", "VsyncPeriodChangeConstraints.aidl", "VsyncPeriodChangeTimeline.aidl", "ZOrder.aidl"],
+      "checkBinding": true
+    },
+    "tools/rsbinder/aidl/org/ssal/phase3": {
+      "files": ["IPhase3Callback.aidl", "IPhase3Service.aidl"],
+      "local": {
+        "IPhase3Callback.aidl": "11d64860e8621afc81505a588195b5952e714316",
+        "IPhase3Service.aidl": "4442251e7f9f90d42a1bee59b4aa36662115355a"
+      }
+    }
+  },
+  "bindings": {
+    "services/apexservice/build.rs": [],
+    "services/gatekeeper/build.rs": [
+      "1:d877e8a1608a00fd9068bcd7e69ea480a7ea17f0",
+      "4:a05c8079586139db45b0762a528cdd9745ad15ce",
+      "1:cd55ca9963c6a57fa5f2f120a45c6e0c4fafb423"
+    ],
+    "services/health/build.rs": [
+      "4:c8d014c7bb950af538396f3e5a409c69b7b9335c"
+    ],
+    "services/keymint/build.rs": [
+      "4:a05c8079586139db45b0762a528cdd9745ad15ce",
+      "1:aea3745b559d2977f0676952e510fb0547a52140",
+      "1:cd55ca9963c6a57fa5f2f120a45c6e0c4fafb423"
+    ],
+    "services/sensors/build.rs": [
+      "2:c32ddfdeb69c6e4a8a45519e6f9a39c4b66fd99f",
+      "1:12cf0ce8614557cc0efe73bdf011f5193f7a8653",
+      "3:b051523be857524c99057b69f253a7d0bd295400"
+    ],
+    "services/system-suspend/build.rs": [
+      "1:082a58c2505b703702f34ab8abcb1d1b5e890be4",
+      "1:34506b107801d68c881c2c7368ad4c676aed3e9b"
+    ],
+    "services/thermal/build.rs": [
+      "3:4c4fc474c40b64963eb8d78b713b1095fecd72f0"
+    ],
+    "services/vibrator/build.rs": [
+      "2:ea8742d6993e1a82917da38b9938e537aa7fcb54"
+    ],
+    "services/virtual-camera/build.rs": [
+      "2:c32ddfdeb69c6e4a8a45519e6f9a39c4b66fd99f",
+      "1:6a780550f6e6965d6969fd7964c3ca81b6b0ccdf",
+      "6:77f2fb445fe7fefedad217ef45a1151c8e7fdaa8",
+      "1:070719d32c4dd88360ee5ccc25f70280374a0a89",
+      "1:d1a423213d80e15de2b10e54d908ac5c29644fef",
+      "1:ef5889d8da1473ff5dfc481b9ce32a3f173ea048",
+      "1:5904a53ea55472ca9b45b731cb148c65d1090ba5"
+    ],
+    "services/virtual-composer/build.rs": [
+      "2:b6d53bcf537cbe89633b1622e2b065ea17291234"
+    ]
+  }
+}

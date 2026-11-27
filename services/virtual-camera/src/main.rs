@@ -767,7 +767,6 @@ impl ICameraDeviceSession for SessionWrapper {
 
     fn r#switchToOffline(
         &self,
-        _cb: &Strong<dyn ICameraDeviceCallback>,
         _streams_to_keep: &[i32],
         _offline_session_info: &mut CameraOfflineSessionInfo,
     ) -> BinderResult<Strong<dyn ICameraOfflineSession>> {

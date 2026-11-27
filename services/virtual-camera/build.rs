@@ -32,37 +32,37 @@ fn main() {
         builder,
         &root.join("android/hardware/common/fmq"),
         1,
-        "12cf0ce8614557cc0efe73bdf011f5193f7a8653",
+        "6a780550f6e6965d6969fd7964c3ca81b6b0ccdf",
     );
     builder = add_dir(
         builder,
         &root.join("android/hardware/graphics/common"),
-        4,
-        "2ffe53b41f7934f44da0187df9bf6e4b85e0a835",
+        6,
+        "77f2fb445fe7fefedad217ef45a1151c8e7fdaa8",
     );
     builder = add_dir(
         builder,
         &root.join("android/hardware/camera/metadata"),
         1,
-        "2889598d730a45e806848262734525a1983f3e60",
+        "070719d32c4dd88360ee5ccc25f70280374a0a89",
     );
     builder = add_dir(
         builder,
         &root.join("android/hardware/camera/common"),
         1,
-        "ef5889d8da1473ff5d2855c92b4942e0c050d0c7",
+        "d1a423213d80e15de2b10e54d908ac5c29644fef",
     );
     builder = add_dir(
         builder,
         &root.join("android/hardware/camera/device"),
         1,
-        "ef5889d8da1473ff5d2855c92b4942e0c050d0c7",
+        "ef5889d8da1473ff5dfc481b9ce32a3f173ea048",
     );
     builder = add_dir(
         builder,
         &root.join("android/hardware/camera/provider"),
         1,
-        "ef5889d8da1473ff5d2855c92b4942e0c050d0c7",
+        "5904a53ea55472ca9b45b731cb148c65d1090ba5",
     );
     builder
         .output("camera")
