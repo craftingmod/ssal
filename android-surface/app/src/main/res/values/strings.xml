@@ -87,6 +87,13 @@
     <string name="profile_detail_display_hardware">Display, Virtual Wi-Fi &amp; Hardware</string>
     <string name="engine_api_not_exposed">Not yet exposed by ssald</string>
     <string name="profile_detail_doctor">Profile Check (ssal doctor)</string>
+    <string name="profile_detail_doctor_expand">Tap to run and expand diagnostics</string>
+    <string name="profile_detail_doctor_collapse">Tap to collapse</string>
+    <string name="profile_detail_doctor_loading">Running ssal doctor...</string>
+    <string name="profile_detail_cli_output">CLI Output</string>
+    <string name="profile_detail_cli_output_empty">No command output yet</string>
+    <string name="profile_detail_cli_output_ok">Last command succeeded (tap to view)</string>
+    <string name="profile_detail_cli_output_error">Last command failed (tap to view)</string>
     <string name="profile_detail_danger">Danger Zone</string>
     <string name="profile_detail_delete">Delete Profile</string>
     <string name="profile_detail_delete_title">Delete %1$s?</string>

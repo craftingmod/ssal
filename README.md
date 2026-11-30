@@ -139,6 +139,18 @@ ssal stop profile1
 
 May have Guest profile1 stop failed, then just hard reboot host os.
 
+## Profile configuration
+
+`ssal config <profile>` prints all profile settings as a JSON object on stdout.
+For example, a profile with the default settings prints the following.
+
+```json
+{"adguard_ca":false,"adguard_proxy":false,"microg":false}
+```
+
+Use `ssal config <profile> <key>` to read one setting and
+`ssal config <profile> <key> <value>` to update it.
+
 ## GMS
 
 MicroG is supported by

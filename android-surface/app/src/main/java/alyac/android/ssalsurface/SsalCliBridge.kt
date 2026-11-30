@@ -134,20 +134,18 @@ internal object SsalCliBridge {
         execute("remove", profileName, timeoutMs = 30_000L)
 
     fun queryProfileConfig(profileName: String): Result<ProfileConfig> {
-        val microg = readConfigBool(profileName, "microg").getOrElse { return Result.failure(it) }
-        val adguardCa = readConfigBool(profileName, "adguard_ca").getOrElse { return Result.failure(it) }
-        val adguardProxy = readConfigBool(profileName, "adguard_proxy").getOrElse { return Result.failure(it) }
-        return Result.success(ProfileConfig(microg = microg, adguardCa = adguardCa, adguardProxy = adguardProxy))
-    }
-
-    private fun readConfigBool(profileName: String, key: String): Result<Boolean> {
-        val result = execute("config", profileName, key, timeoutMs = 10_000L)
+        val result = execute("config", profileName, timeoutMs = 10_000L)
         if (!result.ok) {
             return Result.failure(IllegalStateException(result.summary))
         }
-        val text = result.stdout.trim()
-        val value = text.substringAfter('=', text).trim()
-        return Result.success(value == "true")
+        return runCatching {
+            val json = JSONObject(result.stdout.trim())
+            ProfileConfig(
+                microg = json.optBoolean("microg", false),
+                adguardCa = json.optBoolean("adguard_ca", false),
+                adguardProxy = json.optBoolean("adguard_proxy", false),
+            )
+        }
     }
 
     fun setProfileConfig(profileName: String, key: String, value: Boolean): CliResult =

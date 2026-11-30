@@ -1,5 +1,6 @@
 package alyac.android.ssalsurface.ui.profiles
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -16,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -27,12 +30,14 @@ import alyac.android.ssalsurface.R
 import alyac.android.ssalsurface.SsalCliBridge
 import alyac.android.ssalsurface.SsalStatus
 import alyac.android.ssalsurface.ui.components.ManagerScaffold
+import com.composables.icons.lucide.R as LucideR
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
@@ -53,10 +58,15 @@ internal fun ProfileDetailScreen(
     onStopGuest: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var config by remember { mutableStateOf<ProfileConfig?>(null) }
-    var doctorReport by remember { mutableStateOf<String?>(null) }
-    var actionMessage by remember { mutableStateOf<String?>(null) }
-    var actionError by remember { mutableStateOf<String?>(null) }
+    var config by remember(profileName) { mutableStateOf<ProfileConfig?>(null) }
+    var updatingConfigKey by remember(profileName) { mutableStateOf<String?>(null) }
+    var cliOutputExpanded by remember(profileName) { mutableStateOf(false) }
+    var cliOutputText by remember(profileName) { mutableStateOf<String?>(null) }
+    var cliOutputIsError by remember(profileName) { mutableStateOf(false) }
+    var doctorExpanded by remember(profileName) { mutableStateOf(false) }
+    var doctorLoading by remember(profileName) { mutableStateOf(false) }
+    var doctorReport by remember(profileName) { mutableStateOf<String?>(null) }
+    var doctorError by remember(profileName) { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
@@ -64,36 +74,69 @@ internal fun ProfileDetailScreen(
     val anyGuestActive = serviceState.isActive || session != null || status?.runningProfile != null
     val isThisRunning = activeProfile == profileName && anyGuestActive
 
-    fun loadDetails() {
+    suspend fun refreshConfig() {
         if (!relayConnected) return
-        scope.launch {
-            val cfg = withContext(Dispatchers.IO) { SsalCliBridge.queryProfileConfig(profileName) }
-            val doc = withContext(Dispatchers.IO) { SsalCliBridge.doctor(profileName) }
-            cfg.onSuccess { config = it }.onFailure { actionError = it.message }
-            doctorReport = if (doc.ok) doc.stdout.trim() else doc.summary
+        val cfg = withContext(Dispatchers.IO) { SsalCliBridge.queryProfileConfig(profileName) }
+        cfg.onSuccess { config = it }.onFailure {
+            cliOutputText = it.message ?: "Failed to query profile config"
+            cliOutputIsError = true
         }
     }
 
     LaunchedEffect(profileName, relayConnected) {
-        loadDetails()
+        refreshConfig()
     }
 
     fun updateBoolConfig(key: String, newValue: Boolean) {
-        if (busy || anyGuestActive) return
+        if (busy || updatingConfigKey != null || anyGuestActive) return
+        val previous = config
+        if (previous != null) {
+            config = when (key) {
+                "microg" -> previous.copy(microg = newValue)
+                "adguard_ca" -> previous.copy(adguardCa = newValue)
+                "adguard_proxy" -> previous.copy(adguardProxy = newValue)
+                else -> previous
+            }
+        }
         scope.launch {
-            busy = true
-            actionError = null
-            actionMessage = null
+            updatingConfigKey = key
             val result = withContext(Dispatchers.IO) {
                 SsalCliBridge.setProfileConfig(profileName, key, newValue)
             }
-            busy = false
             if (result.ok) {
-                actionMessage = result.stdout.trim().ifEmpty { "$key = $newValue" }
-                loadDetails()
+                cliOutputText = result.stdout.trim().ifEmpty { "$key = $newValue" }
+                cliOutputIsError = false
+                refreshConfig()
             } else {
-                actionError = result.summary
+                cliOutputText = result.summary
+                cliOutputIsError = true
+                refreshConfig()
             }
+            updatingConfigKey = null
+        }
+    }
+
+    fun toggleDoctor() {
+        if (doctorExpanded) {
+            doctorExpanded = false
+            return
+        }
+        if (doctorReport != null) {
+            doctorExpanded = true
+            return
+        }
+        if (doctorLoading || !relayConnected) return
+        scope.launch {
+            doctorLoading = true
+            doctorError = null
+            val doc = withContext(Dispatchers.IO) { SsalCliBridge.doctor(profileName) }
+            doctorLoading = false
+            if (doc.ok) {
+                doctorReport = doc.stdout.trim().ifEmpty { doc.summary }
+            } else {
+                doctorError = doc.summary
+            }
+            doctorExpanded = true
         }
     }
 
@@ -111,7 +154,7 @@ internal fun ProfileDetailScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
+            item(key = "general") {
                 SmallTitle(text = stringResource(R.string.profile_detail_general))
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(
@@ -162,18 +205,18 @@ internal fun ProfileDetailScreen(
                                     onClick = {
                                         scope.launch {
                                             busy = true
-                                            actionError = null
-                                            actionMessage = null
                                             val res = withContext(Dispatchers.IO) {
                                                 SsalCliBridge.prepareProfile(profileName)
                                             }
-                                            busy = false
                                             if (res.ok) {
-                                                actionMessage = res.stdout.trim().ifEmpty { "Prepared" }
-                                                loadDetails()
+                                                cliOutputText = res.stdout.trim().ifEmpty { "Prepared" }
+                                                cliOutputIsError = false
+                                                refreshConfig()
                                             } else {
-                                                actionError = res.summary
+                                                cliOutputText = res.summary
+                                                cliOutputIsError = true
                                             }
+                                            busy = false
                                         }
                                     },
                                     enabled = relayConnected && !anyGuestActive && !busy,
@@ -181,25 +224,11 @@ internal fun ProfileDetailScreen(
                                 )
                             }
                         }
-                        actionMessage?.let {
-                            Text(
-                                text = it,
-                                color = MiuixTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                            )
-                        }
-                        actionError?.let {
-                            Text(
-                                text = it,
-                                color = MiuixTheme.colorScheme.error,
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                            )
-                        }
                     }
                 }
             }
 
-            item {
+            item(key = "integration") {
                 SmallTitle(text = stringResource(R.string.profile_detail_integration))
                 Card(modifier = Modifier.fillMaxWidth()) {
                     val cfg = config
@@ -243,7 +272,29 @@ internal fun ProfileDetailScreen(
                 }
             }
 
-            item {
+            item(key = "cli_output") {
+                CollapsibleReportCard(
+                    sectionTitle = stringResource(R.string.profile_detail_cli_output),
+                    title = stringResource(R.string.profile_detail_cli_output),
+                    summary = when {
+                        cliOutputText == null -> stringResource(R.string.profile_detail_cli_output_empty)
+                        cliOutputExpanded -> stringResource(R.string.profile_detail_doctor_collapse)
+                        cliOutputIsError -> stringResource(R.string.profile_detail_cli_output_error)
+                        else -> stringResource(R.string.profile_detail_cli_output_ok)
+                    },
+                    expanded = cliOutputExpanded && cliOutputText != null,
+                    enabled = cliOutputText != null,
+                    reportText = cliOutputText,
+                    isError = cliOutputIsError,
+                    onToggle = {
+                        if (cliOutputText != null) {
+                            cliOutputExpanded = !cliOutputExpanded
+                        }
+                    },
+                )
+            }
+
+            item(key = "unsupported") {
                 SmallTitle(text = stringResource(R.string.profile_detail_unsupported_section))
                 Card(modifier = Modifier.fillMaxWidth()) {
                     BasicComponent(
@@ -254,21 +305,24 @@ internal fun ProfileDetailScreen(
                 }
             }
 
-            doctorReport?.let { report ->
-                item {
-                    SmallTitle(text = stringResource(R.string.profile_detail_doctor))
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = report,
-                            fontFamily = FontFamily.Monospace,
-                            style = MiuixTheme.textStyles.footnote1,
-                            modifier = Modifier.padding(16.dp),
-                        )
-                    }
-                }
+            item(key = "doctor") {
+                CollapsibleReportCard(
+                    sectionTitle = stringResource(R.string.profile_detail_doctor),
+                    title = stringResource(R.string.profile_detail_doctor),
+                    summary = when {
+                        doctorLoading -> stringResource(R.string.profile_detail_doctor_loading)
+                        doctorExpanded -> stringResource(R.string.profile_detail_doctor_collapse)
+                        else -> stringResource(R.string.profile_detail_doctor_expand)
+                    },
+                    expanded = doctorExpanded,
+                    enabled = relayConnected && !doctorLoading,
+                    reportText = doctorError ?: doctorReport,
+                    isError = doctorError != null,
+                    onToggle = { toggleDoctor() },
+                )
             }
 
-            item {
+            item(key = "danger") {
                 SmallTitle(text = stringResource(R.string.profile_detail_danger))
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp)) {
@@ -323,7 +377,8 @@ internal fun ProfileDetailScreen(
                                         onRefreshStatus()
                                         onBack()
                                     } else {
-                                        actionError = res.summary
+                                        cliOutputText = res.summary
+                                        cliOutputIsError = true
                                     }
                                 }
                             },
@@ -333,6 +388,57 @@ internal fun ProfileDetailScreen(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleReportCard(
+    sectionTitle: String,
+    title: String,
+    summary: String,
+    expanded: Boolean,
+    enabled: Boolean,
+    reportText: String?,
+    isError: Boolean,
+    onToggle: () -> Unit,
+) {
+    SmallTitle(text = sectionTitle)
+    Card(modifier = Modifier.fillMaxWidth()) {
+        BasicComponent(
+            title = title,
+            summary = summary,
+            enabled = enabled,
+            onClick = onToggle,
+            endActions = {
+                Icon(
+                    painter = painterResource(
+                        id = if (expanded) {
+                            LucideR.drawable.lucide_ic_chevron_up
+                        } else {
+                            LucideR.drawable.lucide_ic_chevron_down
+                        },
+                    ),
+                    contentDescription = null,
+                    tint = if (enabled) {
+                        MiuixTheme.colorScheme.onSurfaceVariantActions
+                    } else {
+                        MiuixTheme.colorScheme.disabledOnSecondaryVariant
+                    },
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+        )
+        AnimatedVisibility(visible = expanded && reportText != null) {
+            reportText?.let { text ->
+                Text(
+                    text = text,
+                    color = if (isError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurface,
+                    fontFamily = if (isError) null else FontFamily.Monospace,
+                    style = if (isError) MiuixTheme.textStyles.body2 else MiuixTheme.textStyles.footnote1,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                )
             }
         }
     }

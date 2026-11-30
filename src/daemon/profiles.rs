@@ -99,13 +99,20 @@ pub(super) fn profile_list(root: &Path) -> io::Result<String> {
 pub(super) fn configure_profile(
     root: &Path,
     name: &str,
-    key: &str,
+    key: Option<&str>,
     value: Option<&str>,
 ) -> io::Result<String> {
-    if !valid_image_name(name) || !valid_image_name(key) {
+    const KEYS: [&str; 3] = ["microg", "adguard_ca", "adguard_proxy"];
+    if !valid_image_name(name) || key.is_some_and(|key| !valid_image_name(key)) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid profile or config key",
+        ));
+    }
+    if key.is_none() && value.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "config key required when setting a value",
         ));
     }
     let path = root.join("guests").join(name);
@@ -118,37 +125,40 @@ pub(super) fn configure_profile(
     }
     let mut profile: serde_json::Value = serde_json::from_slice(&fs::read(&profile_path)?)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    match key {
-        "microg" | "adguard_ca" | "adguard_proxy" => match value {
-            None => {
-                let enabled = profile
-                    .get(key)
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                Ok(format!("{name} {key} = {enabled}"))
-            }
-            Some(raw) => {
-                let enabled = match raw {
-                    "true" => true,
-                    "false" => false,
-                    _ => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            format!("invalid boolean value for {key} (expected true or false)"),
-                        ));
-                    }
-                };
-                profile[key] = serde_json::Value::Bool(enabled);
-                atomic(&profile_path, &serde_json::to_vec_pretty(&profile)?)?;
-                File::open(&path)?.sync_all()?;
-                Ok(format!("set {name} {key} = {enabled}"))
-            }
-        },
-        _ => Err(io::Error::new(
+    let enabled_for = |key: &str| {
+        profile
+            .get(key)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    };
+    let Some(key) = key else {
+        let settings = serde_json::Map::from_iter(
+            KEYS.map(|key| (key.into(), serde_json::Value::Bool(enabled_for(key)))),
+        );
+        return Ok(serde_json::to_string(&settings)?);
+    };
+    if !KEYS.contains(&key) {
+        return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("unknown config key '{key}' (supported: microg, adguard_ca, adguard_proxy)"),
-        )),
+            format!(
+                "unknown config key '{key}' (supported: {})",
+                KEYS.join(", ")
+            ),
+        ));
     }
+    let Some(raw) = value else {
+        return Ok(format!("{name} {key} = {}", enabled_for(key)));
+    };
+    let enabled = raw.parse::<bool>().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid boolean value for {key} (expected true or false)"),
+        )
+    })?;
+    profile[key] = serde_json::Value::Bool(enabled);
+    atomic(&profile_path, &serde_json::to_vec_pretty(&profile)?)?;
+    File::open(&path)?.sync_all()?;
+    Ok(format!("set {name} {key} = {enabled}"))
 }
 
 pub(super) fn remove_profile(root: &Path, name: &str) -> io::Result<()> {
@@ -270,35 +280,49 @@ mod tests {
             br#"{"version":3,"name":"profile1"}"#,
         )?;
         assert_eq!(
-            configure_profile(&root, "profile1", "microg", None)?,
+            configure_profile(&root, "profile1", Some("microg"), None)?,
             "profile1 microg = false"
         );
         assert_eq!(
-            configure_profile(&root, "profile1", "microg", Some("true"))?,
+            serde_json::from_str::<serde_json::Value>(&configure_profile(
+                &root, "profile1", None, None
+            )?)?,
+            serde_json::json!({"microg": false, "adguard_ca": false, "adguard_proxy": false})
+        );
+        assert!(configure_profile(&root, "profile1", None, Some("true")).is_err());
+        assert!(configure_profile(&root, "missing", None, None).is_err());
+        assert_eq!(
+            configure_profile(&root, "profile1", Some("microg"), Some("true"))?,
             "set profile1 microg = true"
         );
         assert_eq!(
-            configure_profile(&root, "profile1", "microg", None)?,
+            configure_profile(&root, "profile1", Some("microg"), None)?,
             "profile1 microg = true"
         );
-        assert!(configure_profile(&root, "profile1", "microg", Some("yes")).is_err());
+        assert!(configure_profile(&root, "profile1", Some("microg"), Some("yes")).is_err());
         assert_eq!(
-            configure_profile(&root, "profile1", "adguard_ca", None)?,
+            configure_profile(&root, "profile1", Some("adguard_ca"), None)?,
             "profile1 adguard_ca = false"
         );
         assert_eq!(
-            configure_profile(&root, "profile1", "adguard_ca", Some("true"))?,
+            configure_profile(&root, "profile1", Some("adguard_ca"), Some("true"))?,
             "set profile1 adguard_ca = true"
         );
         assert_eq!(
-            configure_profile(&root, "profile1", "adguard_ca", None)?,
+            configure_profile(&root, "profile1", Some("adguard_ca"), None)?,
             "profile1 adguard_ca = true"
         );
         assert_eq!(
-            configure_profile(&root, "profile1", "adguard_proxy", Some("true"))?,
+            configure_profile(&root, "profile1", Some("adguard_proxy"), Some("true"))?,
             "set profile1 adguard_proxy = true"
         );
-        assert!(configure_profile(&root, "profile1", "unknown", Some("true")).is_err());
+        assert!(configure_profile(&root, "profile1", Some("unknown"), Some("true")).is_err());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&configure_profile(
+                &root, "profile1", None, None
+            )?)?,
+            serde_json::json!({"microg": true, "adguard_ca": true, "adguard_proxy": true})
+        );
         fs::remove_dir_all(root)?;
         Ok(())
     }

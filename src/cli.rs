@@ -50,8 +50,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "config",
-        "PROFILE_NAME KEY [VALUE]",
-        "Get or set a profile configuration value",
+        "PROFILE_NAME [KEY [VALUE]]",
+        "Show all profile settings as JSON or get/set one value",
     ),
     (
         "remove",
@@ -257,7 +257,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
     let (minimum, maximum) = match *command {
         "doctor" | "stop" => (0, 1),
         "create" => (1, 2),
-        "config" => (2, 3),
+        "config" => (1, 3),
         "add" => (2, 2),
         "status" | "logs" | "logcat" | "return" | "stop-for-restart" => (0, 0),
         _ => (1, 1),
@@ -327,7 +327,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
         }
         "config" => {
             request.profile_name = Some(operands[0].clone());
-            request.config_key = Some(operands[1].clone());
+            request.config_key = operands.get(1).cloned();
             request.config_value = operands.get(2).cloned();
         }
         _ => request.profile_name = operands.first().cloned(),
@@ -497,7 +497,15 @@ mod tests {
     }
 
     #[test]
-    fn config_parses_get_and_set() {
+    fn config_parses_show_get_and_set() {
+        let Action::Request(show_req, None) = parse_words(&["config", "profile1"]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(show_req.command, "config");
+        assert_eq!(show_req.profile_name.as_deref(), Some("profile1"));
+        assert_eq!(show_req.config_key, None);
+        assert_eq!(show_req.config_value, None);
+
         let Action::Request(get_req, None) =
             parse_words(&["config", "profile1", "microg"]).unwrap()
         else {
@@ -514,7 +522,7 @@ mod tests {
             panic!()
         };
         assert_eq!(set_req.config_value.as_deref(), Some("true"));
-        assert!(parse_words(&["config", "profile1"]).is_err());
+        assert!(parse_words(&["config"]).is_err());
         assert!(parse_words(&["config", "profile1", "microg", "true", "extra"]).is_err());
     }
 

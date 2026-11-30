@@ -287,12 +287,13 @@ fn handle(
         }
         "config" => {
             let Some(name) = req.profile_name.as_deref().filter(|name| valid_image_name(name)) else { return reply(&mut stream, false, "invalid profile name"); };
-            let Some(key) = req.config_key.as_deref().filter(|key| valid_image_name(key)) else { return reply(&mut stream, false, "invalid config key"); };
+            let key = req.config_key.as_deref();
+            if key.is_some_and(|key| !valid_image_name(key)) { return reply(&mut stream, false, "invalid config key"); }
             let guard = busy.lock().unwrap();
             if *guard { return reply(&mut stream, false, "another operation is running"); }
             match super::profiles::configure_profile(&root, name, key, req.config_value.as_deref()) {
                 Ok(message) => {
-                    log(&root, &message);
+                    if key.is_some() { log(&root, &message); }
                     reply(&mut stream, true, message)
                 }
                 Err(e) => reply(&mut stream, false, format!("config failed: {e}")),
