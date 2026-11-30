@@ -135,7 +135,9 @@ private fun SsalManagerApp(
             )
             is DetailRoute.ImageDetail -> ImageDetailScreen(
                 image = detail.image,
+                relayConnected = relayConnected,
                 onBack = { detailRoute = DetailRoute.None },
+                onRefreshStatus = ::refreshStatus,
             )
             DetailRoute.AddImage -> AddImageScreen(
                 relayConnected = relayConnected,

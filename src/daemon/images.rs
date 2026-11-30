@@ -208,6 +208,86 @@ pub(super) fn image_list(root: &Path) -> io::Result<Vec<ImageStatus>> {
     Ok(images)
 }
 
+pub(super) fn remove_image(root: &Path, image_name: &str) -> io::Result<String> {
+    if !valid_image_name(image_name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid image name",
+        ));
+    }
+    let ref_path = root.join("state/image-refs").join(image_name);
+    let id = match fs::read_to_string(&ref_path) {
+        Ok(raw) => raw.trim().to_string(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("image '{image_name}' not found"),
+            ));
+        }
+        Err(e) => return Err(e),
+    };
+    if !valid_image_name(&id) {
+        return Err(io::Error::other(format!(
+            "invalid image reference id for '{image_name}'"
+        )));
+    }
+
+    let mut referencing_profiles = Vec::new();
+    let guests_dir = root.join("guests");
+    if guests_dir.is_dir() {
+        for entry in fs::read_dir(&guests_dir)? {
+            let entry = entry?;
+            let profile_name = entry.file_name().to_string_lossy().into_owned();
+            if !valid_image_name(&profile_name) || !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let manifest_path = entry.path().join("profile.json");
+            let Ok(bytes) = fs::read(&manifest_path) else {
+                continue;
+            };
+            let Ok(profile) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                continue;
+            };
+            if profile.get("image_id").and_then(|v| v.as_str()) == Some(id.as_str()) {
+                referencing_profiles.push(profile_name);
+            }
+        }
+    }
+    referencing_profiles.sort();
+    if !referencing_profiles.is_empty() {
+        return Err(io::Error::other(format!(
+            "image {image_name} ({id}) is referenced by profile(s): {}",
+            referencing_profiles.join(", ")
+        )));
+    }
+
+    let mut other_ref_uses_id = false;
+    for entry in fs::read_dir(root.join("state/image-refs"))? {
+        let entry = entry?;
+        let other_name = entry.file_name().to_string_lossy().into_owned();
+        if other_name == image_name || !valid_image_name(&other_name) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        if fs::read_to_string(entry.path())
+            .map(|raw| raw.trim() == id)
+            .unwrap_or(false)
+        {
+            other_ref_uses_id = true;
+            break;
+        }
+    }
+
+    fs::remove_file(&ref_path)?;
+    if !other_ref_uses_id {
+        let image_dir = root.join("images").join(&id);
+        if image_dir.exists() {
+            fs::remove_dir_all(&image_dir)?;
+        }
+    }
+
+    Ok(format!("removed image {image_name} ({id})"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::now;
@@ -270,6 +350,25 @@ mod tests {
             fs::read_to_string(root.join("state/image-refs/lineage"))?,
             "new-id"
         );
+
+        // Removing beta fails if a profile references its image_id ("second").
+        fs::create_dir_all(root.join("guests/p1"))?;
+        fs::write(
+            root.join("guests/p1/profile.json"),
+            r#"{"version":3,"name":"p1","image_name":"beta","image_id":"second"}"#,
+        )?;
+        let err = remove_image(&root, "beta").unwrap_err();
+        assert!(err.to_string().contains("p1"), "{err}");
+        assert!(root.join("state/image-refs/beta").exists());
+        assert!(root.join("images/second").exists());
+
+        // Once the referencing profile is gone, remove_image removes the ref and image dir.
+        fs::remove_dir_all(root.join("guests/p1"))?;
+        let removed = remove_image(&root, "beta")?;
+        assert!(removed.contains("beta"));
+        assert!(!root.join("state/image-refs/beta").exists());
+        assert!(!root.join("images/second").exists());
+
         fs::remove_dir_all(root)?;
         Ok(())
     }

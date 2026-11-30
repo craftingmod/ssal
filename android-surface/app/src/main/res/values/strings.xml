@@ -133,6 +133,9 @@
     <string name="images_detail_version">Android Version</string>
     <string name="images_detail_hash">SHA-256 Hash</string>
     <string name="images_detail_unknown">Unavailable</string>
+    <string name="images_detail_delete">Delete Image</string>
+    <string name="images_detail_delete_title">Delete %1$s?</string>
+    <string name="images_detail_delete_warning">This removes the image reference and deletes its stored system.img if no other reference or profile uses this image ID.</string>
     <string name="storage_overview_section">Storage Overview</string>
     <string name="storage_userdata_title">Per-profile userdata usage</string>
     <string name="diagnostics_actions_section">Engine Diagnostics</string>

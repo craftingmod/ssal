@@ -140,14 +140,17 @@ internal object SsalCliBridge {
     }
 
     fun addImageFd(imageName: String, fd: FileDescriptor): CliResult =
-        executeWithFd("add-fd", imageName, fd = fd, timeoutMs = 20_000L)
+        executeWithFd("image", "add-fd", imageName, fd = fd, timeoutMs = 20_000L)
+
+    fun removeImage(imageName: String): CliResult =
+        execute("image", "remove", imageName, timeoutMs = 30_000L)
 
     fun createProfile(imageName: String, profileName: String?): CliResult {
         val trimmedProfile = profileName?.trim().orEmpty()
         return if (trimmedProfile.isNotEmpty()) {
-            execute("create", imageName, trimmedProfile, timeoutMs = 20_000L)
+            execute("profile", "create", imageName, trimmedProfile, timeoutMs = 20_000L)
         } else {
-            execute("create", imageName, timeoutMs = 20_000L)
+            execute("profile", "create", imageName, timeoutMs = 20_000L)
         }
     }
 
@@ -155,7 +158,7 @@ internal object SsalCliBridge {
         execute("prepare", profileName, timeoutMs = 120_000L)
 
     fun removeProfile(profileName: String): CliResult =
-        execute("remove", profileName, timeoutMs = 30_000L)
+        execute("profile", "remove", profileName, timeoutMs = 30_000L)
 
     fun queryProfileConfig(profileName: String): Result<ProfileConfig> {
         val result = execute("config", profileName, timeoutMs = 10_000L)

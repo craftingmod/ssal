@@ -288,7 +288,10 @@ pub fn execute_cli_args_with_fd(
             stderr: "arguments must not contain NUL bytes".into(),
         };
     }
-    if stdin_fd.is_some() && args.first().map(String::as_str) != Some("add-fd") {
+    let is_add_fd = args.first().map(String::as_str) == Some("add-fd")
+        || (args.first().map(String::as_str) == Some("image")
+            && args.get(1).map(String::as_str) == Some("add-fd"));
+    if stdin_fd.is_some() && !is_add_fd {
         return CliResponse {
             id: None,
             ok: false,
@@ -712,7 +715,7 @@ mod tests {
         writer.write_all(b"hello-fd").unwrap();
         drop(writer);
 
-        let req = b"{\"id\":\"1\",\"args\":[\"add-fd\",\"my_image\"]}\n";
+        let req = b"{\"id\":\"1\",\"args\":[\"image\",\"add-fd\",\"my_image\"]}\n";
         send_with_fds(client.as_raw_fd(), req, &[pipe_r]).unwrap();
 
         let mut reader = BufReader::new(&client);

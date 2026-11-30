@@ -264,6 +264,15 @@ fn handle(
                 ),
             }
         }
+        "image-remove" => {
+            let Some(name) = req.image_name.as_deref().filter(|name| valid_image_name(name)) else { return reply(&mut stream, false, "invalid image name"); };
+            let Ok(guard) = busy.try_lock() else { return reply(&mut stream, false, "another operation is running"); };
+            if *guard { return reply(&mut stream, false, "another operation is running"); }
+            match super::images::remove_image(&root, name) {
+                Ok(message) => { log(&root, &message); reply(&mut stream, true, message) }
+                Err(e) => reply(&mut stream, false, format!("image removal failed: {e}")),
+            }
+        }
         "remove" => {
             let Some(name) = req.profile_name.as_deref().filter(|name| valid_image_name(name)) else { return reply(&mut stream, false, "invalid profile name"); };
             let Ok(guard) = busy.try_lock() else { return reply(&mut stream, false, "another operation is running"); };

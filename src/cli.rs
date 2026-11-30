@@ -24,6 +24,16 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "Check the daemon or a guest profile",
     ),
     (
+        "image",
+        "add IMAGE_NAME PATH | add-fd IMAGE_NAME | remove IMAGE_NAME",
+        "Manage registered raw ext4 system images",
+    ),
+    (
+        "profile",
+        "create IMAGE_NAME [PROFILE_NAME] | remove PROFILE_NAME",
+        "Manage guest profiles and independent userdata",
+    ),
+    (
         "add",
         "IMAGE_NAME PATH",
         "Copy and register a raw ext4 system image",
@@ -236,6 +246,12 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
             Ok(Action::Relay(args[1..].to_vec()))
         };
     }
+    if *command == "image" {
+        return parse_image_command(&args[1..]);
+    }
+    if *command == "profile" {
+        return parse_profile_command(&args[1..]);
+    }
     let mut operands = Vec::new();
     let mut options = true;
     let mut force_regen = false;
@@ -344,6 +360,127 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
         _ => request.profile_name = operands.first().cloned(),
     }
     Ok(Action::Request(request, path))
+}
+
+fn empty_request(command: &str) -> Request {
+    Request {
+        version: VERSION,
+        command: command.into(),
+        image_name: None,
+        profile_name: None,
+        force_regen: false,
+        native_sepolicy: false,
+        permissive: false,
+        audit: false,
+        debug: false,
+        config_key: None,
+        config_value: None,
+    }
+}
+
+fn parse_subcommand_operands(
+    scope: &str,
+    subcommand: &str,
+    args: &[String],
+    minimum: usize,
+    maximum: usize,
+    usage: &str,
+) -> Result<Vec<String>, String> {
+    let mut operands = Vec::new();
+    let mut options = true;
+    for arg in args {
+        match arg.as_str() {
+            "--" if options => options = false,
+            "-h" | "--help" if options => return Err(format!("Usage: ssal {scope} {usage}")),
+            _ if options && arg.starts_with('-') && arg != "-" => {
+                return Err(format!("{scope} {subcommand}: unrecognized option '{arg}'"));
+            }
+            _ => operands.push(arg.clone()),
+        }
+    }
+    if operands.len() < minimum || operands.len() > maximum {
+        return Err(format!(
+            "{scope} {subcommand}: {} operand\nUsage: ssal {scope} {usage}",
+            if operands.len() < minimum {
+                "missing"
+            } else {
+                "unexpected"
+            }
+        ));
+    }
+    Ok(operands)
+}
+
+fn parse_image_command(args: &[String]) -> Result<Action, String> {
+    let Some(sub) = args.first() else {
+        return Err("image: missing subcommand\nUsage: ssal image <add IMAGE_NAME PATH | add-fd IMAGE_NAME | remove IMAGE_NAME>".into());
+    };
+    if matches!(sub.as_str(), "-h" | "--help") {
+        return Ok(Action::Help(Some("image".into())));
+    }
+    match sub.as_str() {
+        "add" => {
+            let operands = parse_subcommand_operands("image", "add", &args[1..], 2, 2, "add IMAGE_NAME PATH")?;
+            if !valid_image_name(&operands[0]) {
+                return Err(format!("image add: invalid name '{}' (expected 1-64 ASCII letters, digits, '_' or '-')", operands[0]));
+            }
+            let mut request = empty_request("add");
+            request.image_name = Some(operands[0].clone());
+            Ok(Action::Request(request, Some(operands[1].clone())))
+        }
+        "add-fd" => {
+            let operands = parse_subcommand_operands("image", "add-fd", &args[1..], 1, 1, "add-fd IMAGE_NAME")?;
+            if !valid_image_name(&operands[0]) {
+                return Err(format!("image add-fd: invalid name '{}' (expected 1-64 ASCII letters, digits, '_' or '-')", operands[0]));
+            }
+            let mut request = empty_request("add");
+            request.image_name = Some(operands[0].clone());
+            Ok(Action::AddFd(request))
+        }
+        "remove" => {
+            let operands = parse_subcommand_operands("image", "remove", &args[1..], 1, 1, "remove IMAGE_NAME")?;
+            if !valid_image_name(&operands[0]) {
+                return Err(format!("image remove: invalid name '{}' (expected 1-64 ASCII letters, digits, '_' or '-')", operands[0]));
+            }
+            let mut request = empty_request("image-remove");
+            request.image_name = Some(operands[0].clone());
+            Ok(Action::Request(request, None))
+        }
+        _ => Err(format!("image: unknown subcommand '{sub}'\nUsage: ssal image <add IMAGE_NAME PATH | add-fd IMAGE_NAME | remove IMAGE_NAME>")),
+    }
+}
+
+fn parse_profile_command(args: &[String]) -> Result<Action, String> {
+    let Some(sub) = args.first() else {
+        return Err("profile: missing subcommand\nUsage: ssal profile <create IMAGE_NAME [PROFILE_NAME] | remove PROFILE_NAME>".into());
+    };
+    if matches!(sub.as_str(), "-h" | "--help") {
+        return Ok(Action::Help(Some("profile".into())));
+    }
+    match sub.as_str() {
+        "create" => {
+            let operands = parse_subcommand_operands("profile", "create", &args[1..], 1, 2, "create IMAGE_NAME [PROFILE_NAME]")?;
+            for name in &operands {
+                if !valid_image_name(name) {
+                    return Err(format!("profile create: invalid name '{name}' (expected 1-64 ASCII letters, digits, '_' or '-')"));
+                }
+            }
+            let mut request = empty_request("create");
+            request.image_name = Some(operands[0].clone());
+            request.profile_name = operands.get(1).cloned();
+            Ok(Action::Request(request, None))
+        }
+        "remove" => {
+            let operands = parse_subcommand_operands("profile", "remove", &args[1..], 1, 1, "remove PROFILE_NAME")?;
+            if !valid_image_name(&operands[0]) {
+                return Err(format!("profile remove: invalid name '{}' (expected 1-64 ASCII letters, digits, '_' or '-')", operands[0]));
+            }
+            let mut request = empty_request("remove");
+            request.profile_name = Some(operands[0].clone());
+            Ok(Action::Request(request, None))
+        }
+        _ => Err(format!("profile: unknown subcommand '{sub}'\nUsage: ssal profile <create IMAGE_NAME [PROFILE_NAME] | remove PROFILE_NAME>")),
+    }
 }
 
 #[cfg(test)]
@@ -484,7 +621,7 @@ mod tests {
     fn existing_requests_and_internal_commands_are_preserved() {
         for (command, _, _) in COMMANDS
             .iter()
-            .filter(|c| !matches!(c.0, "probe" | "shell" | "exec" | "relay" | "add-fd"))
+            .filter(|c| !matches!(c.0, "probe" | "shell" | "exec" | "relay" | "add-fd" | "image" | "profile"))
         {
             let args = match *command {
                 "add" => vec![*command, "image", "/tmp/image.img"],
@@ -512,6 +649,48 @@ mod tests {
         assert_eq!(add_fd_req.image_name.as_deref(), Some("lineage23"));
         assert!(parse_words(&["add-fd"]).is_err());
         assert!(parse_words(&["add-fd", "bad/name"]).is_err());
+
+        let Action::Request(img_add_req, img_path) =
+            parse_words(&["image", "add", "lineage23", "/tmp/sys.img"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(img_add_req.command, "add");
+        assert_eq!(img_add_req.image_name.as_deref(), Some("lineage23"));
+        assert_eq!(img_path.as_deref(), Some("/tmp/sys.img"));
+
+        let Action::AddFd(img_add_fd_req) =
+            parse_words(&["image", "add-fd", "lineage23"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(img_add_fd_req.command, "add");
+        assert_eq!(img_add_fd_req.image_name.as_deref(), Some("lineage23"));
+
+        let Action::Request(img_rm_req, None) =
+            parse_words(&["image", "remove", "lineage23"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(img_rm_req.command, "image-remove");
+        assert_eq!(img_rm_req.image_name.as_deref(), Some("lineage23"));
+
+        let Action::Request(prof_create_req, None) =
+            parse_words(&["profile", "create", "lineage23", "p1"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(prof_create_req.command, "create");
+        assert_eq!(prof_create_req.image_name.as_deref(), Some("lineage23"));
+        assert_eq!(prof_create_req.profile_name.as_deref(), Some("p1"));
+
+        let Action::Request(prof_rm_req, None) =
+            parse_words(&["profile", "remove", "p1"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(prof_rm_req.command, "remove");
+        assert_eq!(prof_rm_req.profile_name.as_deref(), Some("p1"));
     }
 
     #[test]
