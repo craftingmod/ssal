@@ -1,6 +1,9 @@
 // Host AAudio bridge for Guest ssal-virtual-audio.
+#include "pcm_queue.h"
+
 #include <aaudio/AAudio.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,6 +14,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -35,6 +39,29 @@ struct AudioHeader {
     uint32_t bytesPerSample;
 };
 
+using namespace std::chrono_literals;
+
+static aaudio_data_callback_result_t renderAudio(
+    AAudioStream*, void* context, void* output, int32_t frames) {
+    static_cast<ssal::audio::PcmQueue*>(context)->render(output, frames);
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+static bool waitForState(AAudioStream* stream, aaudio_stream_state_t transient,
+                         aaudio_stream_state_t expected) {
+    aaudio_stream_state_t state = AAUDIO_STREAM_STATE_UNKNOWN;
+    aaudio_result_t result = AAudioStream_waitForStateChange(stream, transient, &state, 100000000LL);
+    if (result == AAUDIO_OK && state == expected) return true;
+    fprintf(stderr, "ssal-audio-host: expected AAudio state %d, got %d (%s)\n",
+            expected, state, AAudio_convertResultToText(result));
+    return false;
+}
+
+static void reportPlayback(AAudioStream* stream, const ssal::audio::PcmQueue& pcm) {
+    fprintf(stderr, "ssal-audio-host: callback stats xrun=%d silent_frames=%" PRIu64 "\n",
+            AAudioStream_getXRunCount(stream), pcm.silentFrames());
+}
+
 static void serveClient(int client) {
     AudioHeader hdr{};
     if (!readExact(client, &hdr, sizeof(hdr)) || hdr.sampleRateHz < 8000 ||
@@ -44,6 +71,7 @@ static void serveClient(int client) {
         return;
     }
 
+    ssal::audio::PcmQueue pcm;
     AAudioStreamBuilder* builder = nullptr;
     AAudioStream* stream = nullptr;
     if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder) {
@@ -58,6 +86,7 @@ static void serveClient(int client) {
     AAudioStreamBuilder_setChannelCount(builder, static_cast<int32_t>(hdr.channelCount));
     AAudioStreamBuilder_setFormat(
         builder, hdr.bytesPerSample == 4 ? AAUDIO_FORMAT_PCM_FLOAT : AAUDIO_FORMAT_PCM_I16);
+    AAudioStreamBuilder_setDataCallback(builder, renderAudio, &pcm);
 
     aaudio_result_t rc = AAudioStreamBuilder_openStream(builder, &stream);
     AAudioStreamBuilder_delete(builder);
@@ -82,28 +111,44 @@ static void serveClient(int client) {
     }
 
     int32_t burst = AAudioStream_getFramesPerBurst(stream);
-    if (burst > 0) {
-        AAudioStream_setBufferSizeInFrames(stream, burst * 2);
+    if (burst <= 0 || burst > INT32_MAX / 2) {
+        fprintf(stderr, "ssal-audio-host: invalid AAudio burst %d\n", burst);
+        AAudioStream_close(stream);
+        close(client);
+        return;
     }
+    uint32_t frameBytes = hdr.channelCount * hdr.bytesPerSample;
+    int32_t queueFrames = 2 * burst;
+    pcm.configure(queueFrames, frameBytes);
+    AAudioStream_setBufferSizeInFrames(stream, 2 * burst);
 
-    fprintf(stderr, "ssal-audio-host: opened AAudio stream rate=%u ch=%u bps=%u burst=%d buf=%d\n",
+    fprintf(stderr, "ssal-audio-host: opened AAudio callback rate=%u ch=%u bps=%u "
+                    "burst=%d buf=%d queue=%d sharing=%d performance=%d\n",
             hdr.sampleRateHz, hdr.channelCount, hdr.bytesPerSample,
-            burst, AAudioStream_getBufferSizeInFrames(stream));
+            burst, AAudioStream_getBufferSizeInFrames(stream), queueFrames,
+            AAudioStream_getSharingMode(stream), AAudioStream_getPerformanceMode(stream));
 
     bool started = false;
-    uint32_t frameBytes = hdr.channelCount * hdr.bytesPerSample;
+    auto startupDeadline = std::chrono::steady_clock::time_point::min();
     std::vector<uint8_t> buf;
     uint32_t len = 0;
-    while (readExact(client, &len, sizeof(len))) {
+    while (true) {
+        if (!readExact(client, &len, sizeof(len))) {
+            // Let the callback consume PCM already received before the socket closed.
+            auto deadline = std::max(std::chrono::steady_clock::now() + 100ms, startupDeadline);
+            while (started && pcm.queuedFrames() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(1ms);
+            }
+            break;
+        }
         if (len == 0) {
             if (started) {
-                if (AAudioStream_requestPause(stream) == AAUDIO_OK) {
-                    aaudio_stream_state_t state = AAUDIO_STREAM_STATE_PAUSING;
-                    AAudioStream_waitForStateChange(stream, AAUDIO_STREAM_STATE_PAUSING, &state, 50000000LL);
-                    if (state == AAUDIO_STREAM_STATE_PAUSED) {
-                        AAudioStream_requestFlush(stream);
-                    }
-                }
+                if (AAudioStream_requestPause(stream) != AAUDIO_OK ||
+                    !waitForState(stream, AAUDIO_STREAM_STATE_PAUSING, AAUDIO_STREAM_STATE_PAUSED) ||
+                    AAudioStream_requestFlush(stream) != AAUDIO_OK ||
+                    !waitForState(stream, AAUDIO_STREAM_STATE_FLUSHING, AAUDIO_STREAM_STATE_FLUSHED)) break;
+                pcm.discard();
+                reportPlayback(stream, pcm);
                 started = false;
             }
             continue;
@@ -111,21 +156,37 @@ static void serveClient(int client) {
         if (len > 1024 * 1024 || len % frameBytes) break;
         buf.resize(len);
         if (!readExact(client, buf.data(), len)) break;
+        size_t frames = len / frameBytes;
+        size_t written = pcm.push(buf.data(), frames);
         if (!started) {
             if (AAudioStream_requestStart(stream) != AAUDIO_OK) break;
             started = true;
+            // A legacy FAST track can wait for a priority boost before its first callback.
+            startupDeadline = std::chrono::steady_clock::now() + 1s;
         }
-        uint32_t written = 0;
-        while (written < len) {
-            aaudio_result_t frames = AAudioStream_write(stream, buf.data() + written,
-                static_cast<int32_t>((len - written) / frameBytes), 100000000LL /* 100ms */);
-            if (frames <= 0) break;
-            written += static_cast<uint32_t>(frames) * frameBytes;
+        auto deadline = std::max(std::chrono::steady_clock::now() + 100ms, startupDeadline);
+        while (written < frames) {
+            size_t added = pcm.push(buf.data() + written * frameBytes, frames - written);
+            if (added) {
+                written += added;
+                startupDeadline = std::chrono::steady_clock::time_point::min();
+                deadline = std::chrono::steady_clock::now() + 100ms;
+                continue;
+            }
+            if (AAudioStream_getState(stream) == AAUDIO_STREAM_STATE_DISCONNECTED ||
+                std::chrono::steady_clock::now() >= deadline) break;
+            // Apply backpressure on the socket reader without waking it from the callback.
+            std::this_thread::sleep_for(1ms);
         }
-        if (written != len) break;
+        if (written != frames) {
+            fprintf(stderr, "ssal-audio-host: PCM callback stalled (AAudio state=%d)\n",
+                    AAudioStream_getState(stream));
+            break;
+        }
     }
 
     AAudioStream_requestStop(stream);
+    reportPlayback(stream, pcm);
     AAudioStream_close(stream);
     close(client);
 }

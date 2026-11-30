@@ -1,6 +1,7 @@
 #define main ssal_virtual_audio_main
 #include "main.cpp"
 #undef main
+#include "pcm_queue.h"
 #include <cassert>
 #include <linux/futex.h>
 
@@ -34,6 +35,26 @@ struct ClientQueue {
 };
 
 int main() {
+    {
+        ssal::audio::PcmQueue queue;
+        queue.configure(3, sizeof(uint16_t));
+        const uint16_t input[] = {1, 2, 3, 4, 5};
+        const auto* bytes = reinterpret_cast<const uint8_t*>(input);
+        uint16_t out[4]{};
+        assert(queue.push(bytes, 5) == 3);
+        assert(queue.push(bytes, 1) == 0);
+        queue.render(out, 2);
+        assert(out[0] == 1 && out[1] == 2);
+        assert(queue.push(bytes + 3 * sizeof(uint16_t), 2) == 2);
+        queue.render(out, 4);
+        assert(out[0] == 3 && out[1] == 4 && out[2] == 5 && out[3] == 0);
+        assert(queue.silentFrames() == 1 && queue.queuedFrames() == 0);
+        assert(queue.push(bytes, 1) == 1);
+        queue.discard();
+        assert(queue.push(bytes + sizeof(uint16_t), 1) == 1);
+        queue.render(out, 1);
+        assert(out[0] == 2 && queue.silentFrames() == 1);
+    }
     StreamParams params;
     VirtualStreamOut stream(params);
     {
