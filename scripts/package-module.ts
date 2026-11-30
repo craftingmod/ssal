@@ -10,7 +10,7 @@ const entries: { name: string; path: string; mode: number }[] = [
     "module.prop",
     "sepolicy.rule",
     "skip_mount",
-    "service.sh",
+    "boot-completed.sh",
     "post-fs-data.sh",
     "customize.sh",
     "uninstall.sh",

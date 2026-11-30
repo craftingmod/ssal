@@ -43,3 +43,5 @@ allow ssal_relayd ksu_file file entrypoint
 allow ssal_relayd system_file file entrypoint
 allow kernel ssal_relayd fd use
 allow ksu ssal_relayd unix_stream_socket connectto
+# Package Manager lookup needs servicemanager to return the Binder handle.
+allow servicemanager ssal_relayd binder transfer

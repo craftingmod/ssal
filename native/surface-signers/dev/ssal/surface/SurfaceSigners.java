@@ -10,6 +10,11 @@ public final class SurfaceSigners {
         String packageId = args[0];
         // app_process has no app Context. Query the Host Package Manager over Binder.
         Object pm = Class.forName("android.app.ActivityThread").getMethod("getPackageManager").invoke(null);
+        if (pm == null) {
+            System.err.println("Host Package Manager Binder is unavailable");
+            System.exit(1);
+            return;
+        }
         Class<?> api = Class.forName("android.content.pm.IPackageManager");
         PackageInfo info = (PackageInfo) api.getMethod("getPackageInfo", String.class, long.class, int.class)
                 .invoke(pm, packageId, (long) PackageManager.GET_SIGNING_CERTIFICATES, 0);

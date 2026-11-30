@@ -31,7 +31,7 @@ if pidof ssal-relayd >/dev/null 2>&1; then
     if pidof ssal-relayd >/dev/null 2>&1; then killall ssal-relayd 2>/dev/null || true; fi
 fi
 if [ "$(/system/bin/runcon u:r:ssal_relayd:s0 /system/bin/id -Z 2>/dev/null)" != u:r:ssal_relayd:s0 ] && [ -x /data/adb/ksud ]; then
-    /data/adb/ksud sepolicy apply "type ssal_relayd domain
+    /data/adb/ksud sepolicy patch "type ssal_relayd domain
 typeattribute ssal_relayd mlstrustedsubject
 permissive ssal_relayd
 allow ksu ssal_relayd process transition
@@ -41,6 +41,9 @@ allow kernel ssal_relayd fd use
 allow ksu ssal_relayd unix_stream_socket connectto" >/dev/null 2>&1 || true
 fi
 if [ "$(/system/bin/runcon u:r:ssal_relayd:s0 /system/bin/id -Z 2>/dev/null)" = u:r:ssal_relayd:s0 ]; then
+    if [ -x /data/adb/ksud ]; then
+        /data/adb/ksud sepolicy patch "allow servicemanager ssal_relayd binder transfer" || exit 1
+    fi
     /system/bin/runcon u:r:ssal_relayd:s0 "$MODDIR/bin/ssal-relayd" >> "$ROOT/logs/relayd.log" 2>&1 &
 else
     echo 'ssal_relayd SELinux context is unavailable' >&2
