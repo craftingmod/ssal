@@ -1,9 +1,13 @@
 <resources>
     <string name="app_name">Ssal</string>
     <string name="guest_session_channel">Guest OS session</string>
+    <string name="guest_starting">Starting Guest OS</string>
     <string name="guest_booting">Guest is starting</string>
     <string name="guest_running">Guest is running</string>
+    <string name="guest_stopping">Stopping Guest OS</string>
+    <string name="guest_stop">Stop Guest</string>
     <string name="guest_connect">Connect session</string>
+    <string name="guest_relay_disconnected">ssal-relayd is not connected; allow Ssal in KernelSU WebUI</string>
     <string name="guest_proxy_enable">Enable HTTPS proxy</string>
     <string name="guest_proxy_disable">Stop proxy</string>
     <string name="guest_proxy_running">Guest HTTPS proxy</string>
@@ -19,6 +23,11 @@
     <string name="manager_session_none">No active Guest OS session</string>
     <string name="manager_open_surface">Open Guest Display</string>
     <string name="manager_open_surface_summary">Launch the virtual display surface for the active Guest OS</string>
+    <string name="manager_profile_label">Profile</string>
+    <string name="manager_start_guest">Start Guest</string>
+    <string name="manager_stop_guest">Stop Guest</string>
+    <string name="manager_relay_connected">ssal-relayd connected</string>
+    <string name="manager_relay_waiting">Waiting for ssal-relayd connection…</string>
     <string name="manager_setup_section">Environment</string>
     <string name="manager_bootstrap_title">KernelSU WebUI Bootstrap</string>
     <string name="manager_bootstrap_summary">Grant management access to Ssal from the KernelSU module WebUI</string>

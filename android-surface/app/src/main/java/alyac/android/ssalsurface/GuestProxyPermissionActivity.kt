@@ -10,7 +10,7 @@ class GuestProxyPermissionActivity : Activity() {
         val session = GuestSession.current(this)
         if (session?.ready != true || !session.canConnect(intent.getStringExtra(GuestSession.EXTRA_ID))) {
             finish()
-        } else if (GuestHttpsProxyService.hasLocalNetworkPermission(this)) {
+        } else if (GuestSessionService.hasLocalNetworkPermission(this)) {
             startProxy()
         } else if (savedInstanceState == null) {
             requestPermissions(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK), 0)
@@ -28,8 +28,8 @@ class GuestProxyPermissionActivity : Activity() {
 
     private fun startProxy() {
         val id = intent.getStringExtra(GuestSession.EXTRA_ID)
-        if (id != null && GuestHttpsProxyService.hasLocalNetworkPermission(this)) {
-            startForegroundService(GuestHttpsProxyService.startIntent(this, id))
+        if (id != null && GuestSessionService.hasLocalNetworkPermission(this)) {
+            startForegroundService(GuestSessionService.enableProxyIntent(this, id))
         }
         finish()
     }

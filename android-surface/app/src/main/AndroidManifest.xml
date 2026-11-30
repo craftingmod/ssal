@@ -48,27 +48,15 @@
             android:name=".GuestProxyPermissionActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:process=":microphone"
             android:theme="@android:style/Theme.Material.NoActionBar" />
 
         <service
-            android:name=".MicrophoneService"
+            android:name=".GuestSessionService"
             android:exported="false"
-            android:foregroundServiceType="microphone|camera|specialUse"
-            android:process=":microphone">
+            android:foregroundServiceType="microphone|camera|specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Maintain the connection to a user-started local Guest OS session and show its lifecycle" />
-        </service>
-
-        <service
-            android:name=".GuestHttpsProxyService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse"
-            android:process=":microphone">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Relay HTTPS for a user-selected local Guest OS session" />
+                android:value="Manage the local Guest OS session lifecycle, microphone, camera, and HTTPS proxy" />
         </service>
 
         <receiver

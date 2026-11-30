@@ -8,7 +8,6 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.core.app.NotificationCompat
 
 internal enum class GuestSessionEvent { START, READY, STOP, FAILED }
@@ -59,10 +58,7 @@ internal object GuestSessionNotifications {
     }
 
     private fun connectAction(context: Context, session: GuestSession, flags: Int): PendingIntent? {
-        val connect = Intent(context, MicrophoneService::class.java).apply {
-            data = Uri.fromParts("ssal-session", session.id, null)
-            putExtra(GuestSession.EXTRA_ID, session.id)
-        }
+        val connect = GuestSessionService.connectIntent(context, session.id)
         return PendingIntent.getForegroundService(context, 0, connect, PendingIntent.FLAG_IMMUTABLE or flags)
     }
 
@@ -77,14 +73,22 @@ internal object GuestSessionNotifications {
         connect: GuestSession? = null,
         ongoing: Boolean = connect == null,
         proxy: GuestSession? = connect,
+        proxyRunning: Boolean = false,
+        showStop: Boolean = false,
+        contentText: String? = null,
     ): Notification {
         val open = Intent(context, SurfaceActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
+        val statusParts = buildList {
+            if (!contentText.isNullOrBlank()) add(contentText)
+            if (microphoneActive) add(context.getString(R.string.guest_microphone_active))
+            if (proxyRunning) add(context.getString(R.string.guest_proxy_address, GuestHttpsProxy.ENDPOINT))
+        }
         val notification = NotificationCompat.Builder(context, channel(context))
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(context.getString(title))
-            .setContentText(if (microphoneActive) context.getString(R.string.guest_microphone_active) else null)
+            .setContentText(statusParts.takeIf { it.isNotEmpty() }?.joinToString(" • "))
             .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
             .setOnlyAlertOnce(true)
             .setOngoing(ongoing)
@@ -93,8 +97,12 @@ internal object GuestSessionNotifications {
             notification.addAction(0, context.getString(R.string.guest_connect), connectAction(context, connect, 0))
         }
         if (proxy?.ready == true) {
-            notification.addAction(0, context.getString(R.string.guest_proxy_enable),
-                GuestHttpsProxyService.action(context, proxy.id))
+            val label = if (proxyRunning) R.string.guest_proxy_disable else R.string.guest_proxy_enable
+            notification.addAction(0, context.getString(label),
+                GuestSessionService.proxyAction(context, proxy.id, stop = proxyRunning))
+        }
+        if (showStop) {
+            notification.addAction(0, context.getString(R.string.guest_stop), GuestSessionService.stopAction(context))
         }
         return notification.build()
     }
@@ -114,16 +122,16 @@ class GuestSessionReceiver : BroadcastReceiver() {
             val manager = context.getSystemService(NotificationManager::class.java)
             if (current != null && current.id != next?.id) {
                 GuestSessionNotifications.cancelConnect(context, current)
-                MicrophoneService.disconnect(current.id)
-                GuestHttpsProxyService.disconnect(current.id)
+                GuestSessionService.disconnect(current.id)
                 manager.cancel(GuestSessionNotifications.ID)
             }
             if (next != null) {
                 manager.cancel(GuestSessionNotifications.FAILURE_ID)
-                if (!MicrophoneService.updateSession(next) && manager.areNotificationsEnabled()) {
-                    manager.notify(GuestSessionNotifications.ID, GuestSessionNotifications.build(context, next.title, connect = next))
+                if (!GuestSessionService.updateSession(next) && manager.areNotificationsEnabled()) {
+                    manager.notify(GuestSessionNotifications.ID, GuestSessionNotifications.build(context, next.title, connect = next, showStop = true))
                 }
             } else if (event == GuestSessionEvent.FAILED && manager.areNotificationsEnabled()) {
+                GuestSessionService.disconnect(id)
                 manager.notify(GuestSessionNotifications.FAILURE_ID, GuestSessionNotifications.build(context, R.string.guest_failed, ongoing = false))
             }
         }

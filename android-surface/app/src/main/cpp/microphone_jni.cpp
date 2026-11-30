@@ -12,7 +12,7 @@ constexpr int64_t kReadTimeoutNs = 350000000;
 }
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_alyac_android_ssalsurface_MicrophoneService_openCapture(
+Java_alyac_android_ssalsurface_MicrophoneHostBridge_openCapture(
         JNIEnv* env, jobject, jstring packageName) {
     AAudioStreamBuilder* builder = nullptr;
     if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK) return 0;
@@ -48,7 +48,7 @@ Java_alyac_android_ssalsurface_MicrophoneService_openCapture(
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_alyac_android_ssalsurface_MicrophoneService_readCapture(
+Java_alyac_android_ssalsurface_MicrophoneHostBridge_readCapture(
         JNIEnv* env, jobject, jlong handle, jbyteArray pcm, jint bytes) {
     if (bytes <= 0 || bytes > kMaxFrames * 2 || bytes % 2 ||
         bytes > env->GetArrayLength(pcm)) return JNI_FALSE;
@@ -61,7 +61,7 @@ Java_alyac_android_ssalsurface_MicrophoneService_readCapture(
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_alyac_android_ssalsurface_MicrophoneService_closeCapture(JNIEnv*, jobject, jlong handle) {
+Java_alyac_android_ssalsurface_MicrophoneHostBridge_closeCapture(JNIEnv*, jobject, jlong handle) {
     auto* stream = reinterpret_cast<AAudioStream*>(handle);
     AAudioStream_requestStop(stream);
     AAudioStream_close(stream);
