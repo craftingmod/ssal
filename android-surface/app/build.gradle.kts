@@ -55,6 +55,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.material)
     implementation(libs.miuix.android)
+    implementation(libs.androidx.navigationevent.compose)
     implementation(libs.icons.lucide)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.espresso.core)

@@ -14,4 +14,11 @@
     <string name="guest_microphone_active">마이크 사용 중</string>
     <string name="presenter_disconnected">연결 끊김</string>
     <string name="presenter_waking">화면 깨우기</string>
+    <string name="settings_theme_section">테마</string>
+    <string name="settings_theme_monet_title">Monet</string>
+    <string name="settings_theme_monet_summary">배경화면 기반 동적 색상 사용</string>
+    <string name="settings_theme_mode_title">화면 모드</string>
+    <string name="settings_theme_mode_system">시스템 설정</string>
+    <string name="settings_theme_mode_light">밝게</string>
+    <string name="settings_theme_mode_dark">어둡게</string>
 </resources>

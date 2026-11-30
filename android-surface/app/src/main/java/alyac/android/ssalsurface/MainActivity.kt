@@ -1,11 +1,15 @@
 package alyac.android.ssalsurface
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -17,6 +21,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
+import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import alyac.android.ssalsurface.ui.home.HomeScreen
 import alyac.android.ssalsurface.ui.images.AddImageScreen
 import alyac.android.ssalsurface.ui.images.ImageDetailScreen
@@ -31,10 +37,14 @@ import alyac.android.ssalsurface.ui.sections.AboutScreen
 import alyac.android.ssalsurface.ui.sections.DiagnosticsScreen
 import alyac.android.ssalsurface.ui.sections.SettingsScreen
 import alyac.android.ssalsurface.ui.sections.StorageScreen
+import alyac.android.ssalsurface.ui.theme.AppThemeConfig
+import alyac.android.ssalsurface.ui.theme.ThemeAppearance
+import alyac.android.ssalsurface.ui.theme.ThemePreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.ThemeController
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,12 +52,44 @@ class MainActivity : ComponentActivity() {
         SsalCliBridge.ensureStarted(this)
         enableEdgeToEdge()
         setContent {
-            MiuixTheme {
-                SsalManagerApp(
-                    onOpenSurface = {
-                        startActivity(Intent(this, SurfaceActivity::class.java))
-                    },
+            var themeConfig by remember { mutableStateOf(ThemePreferences.load(this)) }
+            val systemDark = isSystemInDarkTheme()
+            val isDark = when (themeConfig.appearance) {
+                ThemeAppearance.SYSTEM -> systemDark
+                ThemeAppearance.LIGHT -> false
+                ThemeAppearance.DARK -> true
+            }
+            LaunchedEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(
+                        Color.TRANSPARENT,
+                        Color.TRANSPARENT,
+                    ) { isDark },
+                    navigationBarStyle = SystemBarStyle.auto(
+                        Color.TRANSPARENT,
+                        Color.TRANSPARENT,
+                    ) { isDark },
                 )
+            }
+            val controller = remember(themeConfig) {
+                ThemeController(colorSchemeMode = themeConfig.toColorSchemeMode())
+            }
+            val navigationEventDispatcherOwner = rememberNavigationEventDispatcherOwner(parent = null)
+            CompositionLocalProvider(
+                LocalNavigationEventDispatcherOwner provides navigationEventDispatcherOwner,
+            ) {
+                MiuixTheme(controller = controller) {
+                    SsalManagerApp(
+                        themeConfig = themeConfig,
+                        onThemeConfigChange = { updated ->
+                            themeConfig = updated
+                            ThemePreferences.save(this, updated)
+                        },
+                        onOpenSurface = {
+                            startActivity(Intent(this, SurfaceActivity::class.java))
+                        },
+                    )
+                }
             }
         }
     }
@@ -55,6 +97,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun SsalManagerApp(
+    themeConfig: AppThemeConfig,
+    onThemeConfigChange: (AppThemeConfig) -> Unit,
     onOpenSurface: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -201,6 +245,8 @@ private fun SsalManagerApp(
                 ManagerDestination.SETTINGS -> SettingsScreen(
                     openDrawer = openDrawer,
                     relayConnected = relayConnected,
+                    themeConfig = themeConfig,
+                    onThemeConfigChange = onThemeConfigChange,
                 )
                 ManagerDestination.ABOUT -> AboutScreen(
                     openDrawer = openDrawer,
