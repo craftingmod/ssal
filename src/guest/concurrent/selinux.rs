@@ -91,7 +91,8 @@ fn add_private_hal_rules(
         ),
         (domain.clone(), "labeledfs".into(), "filesystem", &["getattr"]),
         (domain.clone(), "ksu".into(), "fd", &["use"]),
-        (domain.clone(), "ksu".into(), "fifo_file", &["write"]),
+        // Private HALs can inherit provider input and log output pipes from the launcher.
+        (domain.clone(), "ksu".into(), "fifo_file", &["read", "write", "getattr"]),
         (
             domain.clone(),
             "null_device".into(),
