@@ -87,6 +87,7 @@ internal fun HomeScreen(
                     BasicComponent(
                         title = engineTitle,
                         summary = engineSummary,
+                        enabled = relayConnected,
                         onClick = onOpenDiagnostics,
                     )
                     serviceState.lastError?.let { error ->
@@ -100,6 +101,7 @@ internal fun HomeScreen(
                             )
                             TextButton(
                                 text = stringResource(R.string.home_open_diagnostics),
+                                enabled = relayConnected,
                                 onClick = onOpenDiagnostics,
                             )
                         }
@@ -142,6 +144,7 @@ internal fun HomeScreen(
                                 } else {
                                     TextButton(
                                         text = stringResource(R.string.nav_images),
+                                        enabled = relayConnected,
                                         onClick = onOpenImages,
                                         modifier = Modifier.weight(1f),
                                     )

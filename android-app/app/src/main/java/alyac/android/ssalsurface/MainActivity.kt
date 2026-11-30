@@ -232,12 +232,33 @@ private fun SsalManagerApp(
         }
     }
 
+    val disabledDestinations = if (relayConnected) {
+        emptySet()
+    } else {
+        setOf(
+            ManagerDestination.PROFILES,
+            ManagerDestination.IMAGES,
+            ManagerDestination.STORAGE,
+            ManagerDestination.DIAGNOSTICS,
+        )
+    }
+
+    LaunchedEffect(disabledDestinations, selectedDestination) {
+        if (selectedDestination in disabledDestinations) {
+            selectedDestination = ManagerDestination.HOME
+            detailRoute = DetailRoute.None
+        }
+    }
+
     AdaptiveManagerShell(
         selected = selectedDestination,
+        disabledDestinations = disabledDestinations,
         hasDetail = detailRoute != DetailRoute.None,
         onSelectDestination = { dest ->
-            selectedDestination = dest
-            detailRoute = DetailRoute.None
+            if (dest !in disabledDestinations) {
+                selectedDestination = dest
+                detailRoute = DetailRoute.None
+            }
         },
         onBackFromDetail = { detailRoute = DetailRoute.None },
     ) { _, openDrawer ->
@@ -283,8 +304,12 @@ private fun SsalManagerApp(
                         createError = null
                         showCreateDialog = true
                     },
-                    onOpenImages = { selectedDestination = ManagerDestination.IMAGES },
-                    onOpenDiagnostics = { selectedDestination = ManagerDestination.DIAGNOSTICS },
+                    onOpenImages = {
+                        if (relayConnected) selectedDestination = ManagerDestination.IMAGES
+                    },
+                    onOpenDiagnostics = {
+                        if (relayConnected) selectedDestination = ManagerDestination.DIAGNOSTICS
+                    },
                 )
                 ManagerDestination.PROFILES -> ProfilesScreen(
                     openDrawer = openDrawer,

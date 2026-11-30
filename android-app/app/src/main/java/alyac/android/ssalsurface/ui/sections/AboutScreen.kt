@@ -1,5 +1,7 @@
 package alyac.android.ssalsurface.ui.sections
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +27,8 @@ internal fun AboutScreen(
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
     }.getOrNull() ?: "0.1"
 
+    val githubUrl = stringResource(R.string.about_github_url)
+
     ManagerScaffold(
         title = stringResource(R.string.nav_about),
         openDrawer = openDrawer,
@@ -49,6 +53,15 @@ internal fun AboutScreen(
                     BasicComponent(
                         title = stringResource(R.string.about_architecture_title),
                         summary = stringResource(R.string.about_architecture_summary),
+                    )
+                    BasicComponent(
+                        title = stringResource(R.string.about_github_title),
+                        summary = githubUrl,
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(githubUrl)))
+                            }
+                        },
                     )
                 }
             }

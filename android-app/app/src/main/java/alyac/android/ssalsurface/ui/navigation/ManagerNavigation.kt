@@ -81,6 +81,7 @@ internal enum class WindowWidthClass {
 @Composable
 internal fun AdaptiveManagerShell(
     selected: ManagerDestination,
+    disabledDestinations: Set<ManagerDestination> = emptySet(),
     hasDetail: Boolean,
     onSelectDestination: (ManagerDestination) -> Unit,
     onBackFromDetail: () -> Unit,
@@ -141,6 +142,7 @@ internal fun AdaptiveManagerShell(
                     ) {
                         NavigationDrawerPanel(
                             selected = selected,
+                            disabledDestinations = disabledDestinations,
                             onSelect = { dest ->
                                 drawerOpen = false
                                 onSelectDestination(dest)
@@ -157,6 +159,7 @@ internal fun AdaptiveManagerShell(
                 Row(modifier = Modifier.fillMaxSize()) {
                     NavigationRailPanel(
                         selected = selected,
+                        disabledDestinations = disabledDestinations,
                         onSelect = onSelectDestination,
                     )
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -169,6 +172,7 @@ internal fun AdaptiveManagerShell(
                 Row(modifier = Modifier.fillMaxSize()) {
                     NavigationDrawerPanel(
                         selected = selected,
+                        disabledDestinations = disabledDestinations,
                         onSelect = onSelectDestination,
                         modifier = Modifier
                             .width(240.dp)
@@ -186,6 +190,7 @@ internal fun AdaptiveManagerShell(
 @Composable
 private fun NavigationDrawerPanel(
     selected: ManagerDestination,
+    disabledDestinations: Set<ManagerDestination>,
     onSelect: (ManagerDestination) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -209,23 +214,24 @@ private fun NavigationDrawerPanel(
             )
             Spacer(modifier = Modifier.height(4.dp))
             ManagerDestination.entries.forEach { dest ->
+                val enabled = dest !in disabledDestinations
                 val isSelected = dest == selected
                 val bg = if (isSelected) {
                     MiuixTheme.colorScheme.primaryContainer
                 } else {
                     Color.Transparent
                 }
-                val fg = if (isSelected) {
-                    MiuixTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MiuixTheme.colorScheme.onSurface
+                val fg = when {
+                    !enabled -> MiuixTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    isSelected -> MiuixTheme.colorScheme.onPrimaryContainer
+                    else -> MiuixTheme.colorScheme.onSurface
                 }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(bg)
-                        .clickable { onSelect(dest) }
+                        .clickable(enabled = enabled) { onSelect(dest) }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -251,6 +257,7 @@ private fun NavigationDrawerPanel(
 @Composable
 private fun NavigationRailPanel(
     selected: ManagerDestination,
+    disabledDestinations: Set<ManagerDestination>,
     onSelect: (ManagerDestination) -> Unit,
 ) {
     Surface(
@@ -275,23 +282,24 @@ private fun NavigationRailPanel(
                 modifier = Modifier.padding(vertical = 8.dp),
             )
             ManagerDestination.entries.forEach { dest ->
+                val enabled = dest !in disabledDestinations
                 val isSelected = dest == selected
                 val bg = if (isSelected) {
                     MiuixTheme.colorScheme.primaryContainer
                 } else {
                     Color.Transparent
                 }
-                val fg = if (isSelected) {
-                    MiuixTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MiuixTheme.colorScheme.onSurface
+                val fg = when {
+                    !enabled -> MiuixTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    isSelected -> MiuixTheme.colorScheme.onPrimaryContainer
+                    else -> MiuixTheme.colorScheme.onSurface
                 }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(bg)
-                        .clickable { onSelect(dest) }
+                        .clickable(enabled = enabled) { onSelect(dest) }
                         .padding(horizontal = 6.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),

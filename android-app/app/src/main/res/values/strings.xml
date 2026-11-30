@@ -164,6 +164,8 @@
     <string name="about_version_title">Version</string>
     <string name="about_architecture_title">Architecture</string>
     <string name="about_architecture_summary">Miuix Compose manager over ssal-relayd / ssald with independent Guest Surface task</string>
+    <string name="about_github_title">GitHub</string>
+    <string name="about_github_url">https://github.com/craftingmod/ssal</string>
     <string name="startup_permissions_title">Permissions Required</string>
     <string name="startup_permissions_notifications">• Notifications: Required to run the Foreground Service for Guest OS sessions.</string>
     <string name="startup_permissions_media">• Camera &amp; Microphone: Required for the Guest OS to use the camera and microphone.</string>

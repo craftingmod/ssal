@@ -108,7 +108,7 @@ class GuestSessionReceiver : BroadcastReceiver() {
             if (next != null) {
                 manager.cancel(GuestSessionNotifications.FAILURE_ID)
                 if (!GuestSessionService.updateSession(next)) {
-                    val started = runCatching {
+                    val started = !intent.getBooleanExtra("daemon_starts_service", false) && runCatching {
                         context.startForegroundService(GuestSessionService.connectIntent(context, next.id))
                     }.isSuccess
                     if (!started && manager.areNotificationsEnabled()) {
