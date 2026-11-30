@@ -811,7 +811,7 @@ mod tests {
 
     #[test]
     fn validates_package_names() {
-        assert!(valid_package_name("alyac.android.ssalsurface"));
+        assert!(valid_package_name("alyac.android.ssal"));
         assert!(valid_package_name("com.example.app_1"));
         assert!(!valid_package_name("singleword"));
         assert!(!valid_package_name(".leading.dot"));
@@ -824,13 +824,13 @@ mod tests {
     fn parses_packages_list_entry() {
         let sample = "\
 com.android.shell 2000 0 /data/user/0/com.android.shell platform:privapp 0 0 1
-alyac.android.ssalsurface 10059 1 /data/user/0/alyac.android.ssalsurface default:targetSdkVersion=37 0 0 1
+alyac.android.ssal 10059 1 /data/user/0/alyac.android.ssal default:targetSdkVersion=37 0 0 1
 ";
-        let app = parse_packages_list(sample, "alyac.android.ssalsurface").unwrap();
+        let app = parse_packages_list(sample, "alyac.android.ssal").unwrap();
         assert_eq!(app.uid, 10059);
         assert_eq!(
             app.socket_path,
-            "/data/user/0/alyac.android.ssalsurface/cache/ssal-presenter.sock"
+            "/data/user/0/alyac.android.ssal/cache/ssal-presenter.sock"
         );
         assert!(parse_packages_list(sample, "com.missing.app").is_none());
     }

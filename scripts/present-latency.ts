@@ -76,7 +76,7 @@ if (import.meta.main) {
   }
 
   const hostLog = read(host, "logcat", "-d", "-v", "brief", "SsalFrameLatency:D", "*:S")
-  const probeLog = read(host, "shell", `su -c 'cat /proc/${pid}/root/data/user/${user}/alyac.android.ssalsurface/files/touch-latency.txt'`)
+  const probeLog = read(host, "shell", `su -c 'cat /proc/${pid}/root/data/user/${user}/alyac.android.ssal/files/touch-latency.txt'`)
   const composerLog = read(host, "shell",
     `su -c 'set -o pipefail; /data/adb/modules/ssal/bin/ssal logcat -d | awk "/^SsalFrameLatency: guestFrame /"'`)
   await Promise.all([

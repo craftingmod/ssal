@@ -14,6 +14,6 @@ $base64 = [Convert]::ToBase64String($bytes)
 $destination = "cache/ssal-frame-$Session"
 $command = 'umask 077; tmp=$(mktemp cache/.ssal-frame.XXXXXX) || exit 1; ' +
     ('printf %s {0} | base64 -d > $tmp && mv -f $tmp {1} || (rm -f $tmp; exit 1)' -f $base64, $destination)
-& adb -s $Serial shell "run-as alyac.android.ssalsurface sh -c '$command'"
+& adb -s $Serial shell "run-as alyac.android.ssal sh -c '$command'"
 if ($LASTEXITCODE -ne 0) { throw "Presenter delivery failed on $Serial." }
 Get-FileHash -InputStream ([IO.MemoryStream]::new($bytes)) -Algorithm SHA256

@@ -45,7 +45,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "alyac.android.ssalsurface"
+        applicationId = "alyac.android.ssal"
         minSdk = 33
         targetSdk = 37
         versionCode = ssalVersionCode.toInt()

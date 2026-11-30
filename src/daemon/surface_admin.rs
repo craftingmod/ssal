@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Mutex;
 
-const PACKAGE: &str = "alyac.android.ssalsurface";
+const PACKAGE: &str = "alyac.android.ssal";
 static REGISTRATION: Mutex<()> = Mutex::new(());
 
 pub(super) fn registration(

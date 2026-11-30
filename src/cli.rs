@@ -651,7 +651,7 @@ mod tests {
         {
             let args = match *command {
                 "add" => vec![*command, "image", "/tmp/image.img"],
-                "allow" => vec![*command, "alyac.android.ssalsurface"],
+                "allow" => vec![*command, "alyac.android.ssal"],
                 "surface-admin" => vec![*command, "status"],
                 "config" => vec![*command, "profile1", "microg", "true"],
                 "create" | "switch" => vec![*command, "image"],

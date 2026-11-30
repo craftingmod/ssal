@@ -27,7 +27,11 @@ import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import alyac.android.ssalsurface.ui.components.InitialPermissionDialog
 import alyac.android.ssalsurface.ui.components.InitialPermissionPreferences
+import alyac.android.ssalsurface.ui.components.ModuleCheckIssue
+import alyac.android.ssalsurface.ui.components.ModuleInstallDialog
+import alyac.android.ssalsurface.ui.components.exportSsalModuleZip
 import alyac.android.ssalsurface.ui.components.missingStartupPermissions
+import alyac.android.ssalsurface.ui.components.parseSsalVersionNumber
 import alyac.android.ssalsurface.ui.home.HomeScreen
 import alyac.android.ssalsurface.ui.images.AddImageScreen
 import alyac.android.ssalsurface.ui.images.ImageDetailScreen
@@ -131,6 +135,64 @@ private fun SsalManagerApp(
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { }
+
+    var moduleCheckDone by rememberSaveable { mutableStateOf(false) }
+    var moduleIssue by remember { mutableStateOf<ModuleCheckIssue?>(null) }
+    var exportingModule by remember { mutableStateOf(false) }
+    var moduleExportStatus by remember { mutableStateOf<String?>(null) }
+    var moduleExportError by remember { mutableStateOf(false) }
+    val exportModuleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            exportingModule = true
+            moduleExportStatus = null
+            moduleExportError = false
+            val result = withContext(Dispatchers.IO) {
+                exportSsalModuleZip(context, uri)
+            }
+            exportingModule = false
+            result.fold(
+                onSuccess = {
+                    moduleExportStatus = context.getString(R.string.settings_export_module_done)
+                    moduleExportError = false
+                },
+                onFailure = { err ->
+                    moduleExportStatus = context.getString(
+                        R.string.settings_export_module_failed,
+                        err.message ?: err.javaClass.simpleName,
+                    )
+                    moduleExportError = true
+                },
+            )
+        }
+    }
+
+    LaunchedEffect(showPermissionDialog, relayConnected, moduleCheckDone) {
+        if (showPermissionDialog || moduleCheckDone) return@LaunchedEffect
+        if (!relayConnected) {
+            kotlinx.coroutines.delay(2_500L)
+            if (!relayConnected) {
+                moduleIssue = ModuleCheckIssue.NotInstalled
+                moduleCheckDone = true
+            }
+            return@LaunchedEffect
+        }
+        val expectedVersion = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val installedRaw = withContext(Dispatchers.IO) { SsalCliBridge.queryVersion() }
+        val installedVersion = parseSsalVersionNumber(installedRaw)
+        moduleIssue = when {
+            installedVersion == null -> ModuleCheckIssue.NotInstalled
+            expectedVersion != null && installedVersion != expectedVersion -> {
+                ModuleCheckIssue.VersionMismatch(installedVersion, expectedVersion)
+            }
+            else -> null
+        }
+        moduleCheckDone = true
+    }
 
     fun refreshStatus() {
         if (!relayConnected || statusLoading) return
@@ -311,6 +373,20 @@ private fun SsalManagerApp(
                     permissionLauncher.launch(missing.toTypedArray())
                 }
             },
+        )
+    }
+
+    moduleIssue?.let { issue ->
+        ModuleInstallDialog(
+            issue = issue,
+            exporting = exportingModule,
+            exportStatus = moduleExportStatus,
+            exportError = moduleExportError,
+            onDismiss = {
+                moduleIssue = null
+                moduleCheckDone = true
+            },
+            onExportZip = { exportModuleLauncher.launch("ssal-module.zip") },
         )
     }
 }

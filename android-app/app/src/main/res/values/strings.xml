@@ -147,6 +147,13 @@
     <string name="diagnostics_empty">Select an action above to inspect engine diagnostics or logs.</string>
     <string name="settings_permissions_title">Host Bridge Permissions</string>
     <string name="settings_permissions_summary">Mic: %1$s • Camera: %2$s • Local Network: %3$s</string>
+    <string name="settings_ssal_version_title">SSAL Version</string>
+    <string name="settings_ssal_version_none">None</string>
+    <string name="settings_export_module_title">Export KernelSU flashable zip</string>
+    <string name="settings_export_module_summary">Save the bundled ssald KernelSU module zip (ssal-module.zip)</string>
+    <string name="settings_export_module_exporting">Exporting ssal-module.zip…</string>
+    <string name="settings_export_module_done">Exported ssal-module.zip</string>
+    <string name="settings_export_module_failed">Export failed (%1$s)</string>
     <string name="settings_theme_section">Theme</string>
     <string name="settings_theme_monet_title">Monet</string>
     <string name="settings_theme_monet_summary">Use dynamic colors from your wallpaper</string>
@@ -163,4 +170,10 @@
     <string name="startup_permissions_denial_note">Note: Denying these permissions has not been tested.</string>
     <string name="startup_permissions_later">Later</string>
     <string name="startup_permissions_allow">Grant Permissions</string>
+    <string name="module_dialog_not_installed_title">KernelSU Module Required</string>
+    <string name="module_dialog_not_installed_message">SSAL daemon is not installed or not running. To work properly, export and install ssal-module.zip in KernelSU, then register this app as the manager app in the module settings.</string>
+    <string name="module_dialog_mismatch_title">SSAL Version Mismatch</string>
+    <string name="module_dialog_mismatch_message">Installed SSAL version (%1$s) does not match app version (%2$s). To work properly, export and install ssal-module.zip in KernelSU, then register this app as the manager app in the module settings.</string>
+    <string name="module_dialog_later">Later</string>
+    <string name="module_dialog_export_zip">Export ZIP</string>
 </resources>

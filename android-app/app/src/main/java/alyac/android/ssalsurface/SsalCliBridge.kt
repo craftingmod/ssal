@@ -141,6 +141,12 @@ internal object SsalCliBridge {
         return Result.success(parseStatus(result.stdout))
     }
 
+    fun queryVersion(): String? {
+        val result = execute("--version", timeoutMs = 5_000L)
+        if (!result.ok) return null
+        return result.stdout.trim().takeIf { it.isNotEmpty() }
+    }
+
     fun addImageFd(imageName: String, fd: FileDescriptor): CliResult =
         executeWithFd("image", "add-fd", imageName, fd = fd, timeoutMs = 20_000L)
 

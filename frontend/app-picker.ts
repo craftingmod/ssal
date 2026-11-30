@@ -96,7 +96,7 @@ function filterApps() {
     radio.disabled = row.hidden
     if (!row.hidden) {
       visible++
-      if (radio.checked && row.dataset.current !== "true") save.disabled = false
+      if (radio.checked) save.disabled = false
     }
   }
   empty.hidden = visible > 0
@@ -119,7 +119,6 @@ export function openAppPicker(
       radio.name = "app"
       radio.value = app.package_name
       radio.checked = app.package_name === current
-      row.dataset.current = String(radio.checked)
       row.append(appIdentity(app.package_name, app.label), radio)
       return { app, row, radio }
     })

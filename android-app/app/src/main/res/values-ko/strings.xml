@@ -31,4 +31,17 @@
     <string name="startup_permissions_denial_note">안내: 권한 거부 시의 동작은 테스트되지 않았습니다.</string>
     <string name="startup_permissions_later">나중에</string>
     <string name="startup_permissions_allow">권한 허용</string>
+    <string name="settings_ssal_version_title">SSAL 버전</string>
+    <string name="settings_ssal_version_none">없음</string>
+    <string name="settings_export_module_title">KernelSU 플래시용 ZIP 내보내기</string>
+    <string name="settings_export_module_summary">내장된 ssald 실행용 KernelSU 모듈 ZIP(ssal-module.zip) 저장</string>
+    <string name="settings_export_module_exporting">ssal-module.zip 내보내는 중…</string>
+    <string name="settings_export_module_done">ssal-module.zip 내보내기 완료</string>
+    <string name="settings_export_module_failed">내보내기 실패 (%1$s)</string>
+    <string name="module_dialog_not_installed_title">KernelSU 모듈 설치 필요</string>
+    <string name="module_dialog_not_installed_message">SSAL 모듈이 설치되지 않았거나 실행 중이 아닙니다. 정상적으로 동작하려면 ssal-module.zip을 내보내 KernelSU에서 설치한 뒤, 모듈 설정에서 이 앱을 관리자 앱으로 등록해야 합니다.</string>
+    <string name="module_dialog_mismatch_title">SSAL 버전 불일치</string>
+    <string name="module_dialog_mismatch_message">설치된 SSAL 버전(%1$s)이 앱 버전(%2$s)과 다릅니다. 정상적으로 동작하려면 ssal-module.zip을 내보내 KernelSU에서 설치한 뒤, 모듈 설정에서 이 앱을 관리자 앱으로 등록해야 합니다.</string>
+    <string name="module_dialog_later">나중에</string>
+    <string name="module_dialog_export_zip">ZIP 내보내기</string>
 </resources>

@@ -1,14 +1,14 @@
 
 ### Measure touch latency
 
-Build with `bun run build` and `bun run build:surface-app`. Use the rebuilt module for the Guest session and install `android-app/app/build/outputs/apk/debug/app-debug.apk` on both Host and Guest. Set `$hostSerial` and `$guestSerial` to their respective ADB serials.
+Build with `bun run build`. Use the rebuilt module for the Guest session and install `android-app/app/build/outputs/apk/debug/app-debug.apk` on both Host and Guest. Set `$hostSerial` and `$guestSerial` to their respective ADB serials.
 
 Enable capture and open the probe in Guest. The `-S` option restarts the Guest app so each run starts with an empty probe file.
 
 ```powershell
 adb -s $hostSerial shell setprop log.tag.SsalTouchLatency DEBUG
 adb -s $guestSerial shell setprop log.tag.SsalTouchLatency DEBUG
-adb -s $guestSerial shell am start -W -S -n alyac.android.ssalsurface/.TouchLatencyActivity
+adb -s $guestSerial shell am start -W -S -n alyac.android.ssal/alyac.android.ssalsurface.TouchLatencyActivity
 ```
 
 Start this capture, drag repeatedly across the probe using SsalSurface on Host, then stop logcat with Ctrl+C after lifting your finger.
@@ -23,7 +23,7 @@ Collect the two Guest records before stopping the Guest session. The app writes 
 adb -s $hostSerial shell 'su -c "/data/adb/modules/ssal/bin/ssal logcat -d | grep SsalTouchLatency"' | Set-Content -Encoding utf8 injector-touch.txt
 $injectorPid = (adb -s $hostSerial shell 'su -c "pidof ssal-input-injector"').Trim()
 $guestUser = (adb -s $guestSerial shell cmd activity get-current-user).Trim()
-adb -s $hostSerial shell "su -c 'cat /proc/$injectorPid/root/data/user/$guestUser/alyac.android.ssalsurface/files/touch-latency.txt'" | Set-Content -Encoding utf8 guest-touch.txt
+adb -s $hostSerial shell "su -c 'cat /proc/$injectorPid/root/data/user/$guestUser/alyac.android.ssal/files/touch-latency.txt'" | Set-Content -Encoding utf8 guest-touch.txt
 bun scripts/touch-latency.ts host-touch.txt injector-touch.txt guest-touch.txt
 adb -s $hostSerial shell 'setprop log.tag.SsalTouchLatency ""'
 adb -s $guestSerial shell 'setprop log.tag.SsalTouchLatency ""'
@@ -33,13 +33,13 @@ The report shows p50 and p95 in milliseconds for Host touch handling to Binder c
 
 ### Measure tap-to-display latency
 
-Build with `bun run build` and `bun run build:surface-app`. Install the debug APK on Host and Guest, and start Guest with the rebuilt module so it has the instrumented Virtual Composer. Then start the Host presenter and Guest color probe in measurement mode. Both keep their screens awake while the measurement window is visible.
+Build with `bun run build`. Install the debug APK on Host and Guest, and start Guest with the rebuilt module so it has the instrumented Virtual Composer. Then start the Host presenter and Guest color probe in measurement mode. Both keep their screens awake while the measurement window is visible.
 
 ```powershell
 adb -s $hostSerial shell setprop log.tag.SsalFrameLatency DEBUG
 adb -s $guestSerial shell setprop log.tag.SsalFrameLatency DEBUG
-adb -s $hostSerial shell am start -W -S -n alyac.android.ssalsurface/.MainActivity
-adb -s $guestSerial shell am start -W -S -n alyac.android.ssalsurface/.TouchLatencyActivity --ez present_latency true
+adb -s $hostSerial shell am start -W -S -n alyac.android.ssal/alyac.android.ssalsurface.MainActivity
+adb -s $guestSerial shell am start -W -S -n alyac.android.ssal/alyac.android.ssalsurface.TouchLatencyActivity --ez present_latency true
 bun scripts/present-latency.ts $hostSerial $guestSerial out/present-latency
 ```
 
@@ -50,8 +50,8 @@ After capture, clear the properties and leave measurement mode to restore normal
 ```powershell
 adb -s $hostSerial shell 'setprop log.tag.SsalFrameLatency ""'
 adb -s $guestSerial shell 'setprop log.tag.SsalFrameLatency ""'
-adb -s $hostSerial shell am start -W -S -n alyac.android.ssalsurface/.MainActivity
-adb -s $guestSerial shell am start -W -S -n alyac.android.ssalsurface/.TouchLatencyActivity
+adb -s $hostSerial shell am start -W -S -n alyac.android.ssal/alyac.android.ssalsurface.MainActivity
+adb -s $guestSerial shell am start -W -S -n alyac.android.ssal/alyac.android.ssalsurface.TouchLatencyActivity
 ```
 
 ### 2026-11-23 Host VSYNC 정렬 계측
