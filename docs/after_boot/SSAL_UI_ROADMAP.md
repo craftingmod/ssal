@@ -12,7 +12,7 @@
 | 관리 | 엔진·프로필 상태 확인 | 기존 저장소와 진단을 모은다. 홈의 오류 안내는 관련 진단 화면으로 곧바로 연결한다. |
 | 설정 · 정보 | 관리자 앱 설정과 버전 확인 | 기존 메뉴를 유지한다. 프로필별 알림 설정은 해당 프로필 상세에서 찾을 수 있다. |
 
-현재 Miuix 카드, 작은 섹션 제목, Lucide 아이콘을 재사용한다. 기존 셸의 너비 구간인 600dp 미만, 600~839dp, 840dp 이상을 따른다. 휴대폰은 드로어와 화면 전환을 사용하고, 넓은 화면에서는 프로필 목록 옆에 선택한 프로필의 앱 격자를 배치한다. [내비게이션 구현](../../android-surface/app/src/main/java/alyac/android/ssalsurface/ui/navigation/ManagerNavigation.kt)
+현재 Miuix 카드, 작은 섹션 제목, Lucide 아이콘을 재사용한다. 기존 셸의 너비 구간인 600dp 미만, 600~839dp, 840dp 이상을 따른다. 휴대폰은 드로어와 화면 전환을 사용하고, 넓은 화면에서는 프로필 목록 옆에 선택한 프로필의 앱 격자를 배치한다. [내비게이션 구현](../../android-app/app/src/main/java/alyac/android/ssalsurface/ui/navigation/ManagerNavigation.kt)
 
 ## 홈과 Guest 앱
 
@@ -39,7 +39,7 @@
 - **앱 실행** — 실행 중인 프로필은 선택한 앱을 열고 기존 Guest 표시 화면으로 전환한다. 중지된 프로필은 ‘이 작업 공간을 시작하고 앱을 열까요?’를 확인한다. 부팅 중 요청은 한 건만 유지하고 Guest가 준비되면 한 번 실행한다. 다른 프로필이 실행 중이면 대상 이름을 표시하고 전환을 확인한다. 기존 세션 중지 실패 시 다음 세션 시작을 보류한다.
 - **돌아가기** — Guest 표시 화면을 닫아도 세션은 계속된다. 앱 삭제로 고정 항목이 무효가 되면 목록을 새로 고치고 홈에서 해당 아이콘을 제거한다.
 
-현재 홈의 시작·부팅·실행·중지 상태와 전체 화면 열기를 재사용한다. 앱 목록·아이콘·개별 실행 대상을 전달하는 인터페이스는 추가해야 한다. CLI의 `exec [PROFILE_NAME] -- COMMAND [ARG]...`는 Guest 명령 실행 수단이다. UI에는 프로필과 앱 실행 대상을 받는 한정된 동작만 노출한다. `relay list-installed`는 **Host** 패키지를 열거하므로 Guest 앱 목록에 연결하면 출처가 틀린다. [홈 구현](../../android-surface/app/src/main/java/alyac/android/ssalsurface/ui/home/HomeScreen.kt) · [CLI 명령 정의](../../src/cli.rs) · [Relay 명령 처리](../../src/ssal.rs)
+현재 홈의 시작·부팅·실행·중지 상태와 전체 화면 열기를 재사용한다. 앱 목록·아이콘·개별 실행 대상을 전달하는 인터페이스는 추가해야 한다. CLI의 `exec [PROFILE_NAME] -- COMMAND [ARG]...`는 Guest 명령 실행 수단이다. UI에는 프로필과 앱 실행 대상을 받는 한정된 동작만 노출한다. `relay list-installed`는 **Host** 패키지를 열거하므로 Guest 앱 목록에 연결하면 출처가 틀린다. [홈 구현](../../android-app/app/src/main/java/alyac/android/ssalsurface/ui/home/HomeScreen.kt) · [CLI 명령 정의](../../src/cli.rs) · [Relay 명령 처리](../../src/ssal.rs)
 
 ## 알림 연동
 
@@ -51,7 +51,7 @@
 | One UI 알림 탭 | 해당 세션을 확인하고 Guest 안에서 원래 알림의 열기 동작을 수행한 뒤 Guest 화면을 연다. 만료된 대상은 ‘이 알림은 만료되었습니다’로 안내한다. |
 | Guest에서 알림 취소 또는 세션 종료 | 대응하는 Host 알림을 회수한다. 다른 프로필의 알림에는 영향을 주지 않는다. |
 
-기존 Guest 세션 서비스 알림은 실행 상태 표시용이다. Guest 앱 알림에는 별도의 Host 채널과 게시·갱신·취소·탭을 전달할 Guest 브리지가 필요하다. 첫 버전의 범위는 단방향 표시와 탭으로 열기까지다. 알림의 실행 대상은 Guest에서 해석하며, 이 연동을 위해 Guest에 Host 자격 증명·키 저장소 또는 보안 HAL 접근을 부여하지 않는다. [Guest 세션 서비스](../../android-surface/app/src/main/java/alyac/android/ssalsurface/GuestSessionService.kt)
+기존 Guest 세션 서비스 알림은 실행 상태 표시용이다. Guest 앱 알림에는 별도의 Host 채널과 게시·갱신·취소·탭을 전달할 Guest 브리지가 필요하다. 첫 버전의 범위는 단방향 표시와 탭으로 열기까지다. 알림의 실행 대상은 Guest에서 해석하며, 이 연동을 위해 Guest에 Host 자격 증명·키 저장소 또는 보안 HAL 접근을 부여하지 않는다. [Guest 세션 서비스](../../android-app/app/src/main/java/alyac/android/ssalsurface/GuestSessionService.kt)
 
 ## 설정된 GSI 다운로드
 
@@ -64,7 +64,7 @@
 | 등록 | CLI 실행 주체가 읽을 수 있는 로컬 파일을 마련해 `ssal add IMAGE_NAME PATH`에 전달한다. CLI는 파일을 열어 FD를 데몬에 보낸다. 다운로드 URL이나 Android 콘텐츠 URI를 PATH로 넘기지 않는다. |
 | 결과 확인 | 접수 응답의 작업 ID를 저장한다. `ssal status`의 마지막 작업 ID와 상태를 대조한다. 실행 중에는 ‘등록 중’, 실패하면 작업 메시지를 표시한다. 등록 완료와 라이브러리 반영을 확인한 뒤 ‘작업 공간 만들기’를 활성화한다. |
 
-현재 Android 브리지는 상태 출력에서 실행 프로필·이미지 이름과 경로·프로필 목록을 읽고 마지막 작업은 모델에 담지 않는다. 다운로드 소스 설정, 파일 전달, 작업 결과 파싱을 추가해야 한다. 마지막 작업 기록은 하나이므로 재진입 시 ID가 달라졌다면 다른 작업의 성공을 가져오지 말고 라이브러리를 다시 조회한다. 목록만으로 출처를 확정할 수 없으면 ‘등록 결과 확인 필요’로 표시한다. 등록 단계에는 현재 CLI가 제공하는 취소 동작이 없다. [이미지 화면](../../android-surface/app/src/main/java/alyac/android/ssalsurface/ui/images/ImagesScreen.kt) · [CLI 파일 전달](../../src/ssal.rs) · [데몬 작업 처리](../../src/daemon/session.rs)
+현재 Android 브리지는 상태 출력에서 실행 프로필·이미지 이름과 경로·프로필 목록을 읽고 마지막 작업은 모델에 담지 않는다. 다운로드 소스 설정, 파일 전달, 작업 결과 파싱을 추가해야 한다. 마지막 작업 기록은 하나이므로 재진입 시 ID가 달라졌다면 다른 작업의 성공을 가져오지 말고 라이브러리를 다시 조회한다. 목록만으로 출처를 확정할 수 없으면 ‘등록 결과 확인 필요’로 표시한다. 등록 단계에는 현재 CLI가 제공하는 취소 동작이 없다. [이미지 화면](../../android-app/app/src/main/java/alyac/android/ssalsurface/ui/images/ImagesScreen.kt) · [CLI 파일 전달](../../src/ssal.rs) · [데몬 작업 처리](../../src/daemon/session.rs)
 
 ## 관리 도구와 CLI 연결
 
@@ -81,7 +81,7 @@
 | 로그 확인 | `logs`, `logcat -d` | 각각 데몬 로그와 실행 중인 Guest의 로그 스냅샷이다. 화면에 로그 출처를 표시한다. |
 | 프로필 삭제 | `remove PROFILE_NAME` | 프로필 상세 하단에 둔다. 확인창에는 대상 이름과 독립 userdata의 영구 삭제를 명시한다. |
 
-`switch`와 `return`은 현재 CLI 도움말에서 사용 불가로 표시된다. 설계의 ‘Guest 화면 열기’는 이미 실행 중인 Guest의 표시 화면으로 이동하는 동작이다. [Android CLI 브리지](../../android-surface/app/src/main/java/alyac/android/ssalsurface/SsalCliBridge.kt) · [관리 화면 진입점](../../android-surface/app/src/main/java/alyac/android/ssalsurface/MainActivity.kt) · [CLI 명령 정의](../../src/cli.rs)
+`switch`와 `return`은 현재 CLI 도움말에서 사용 불가로 표시된다. 설계의 ‘Guest 화면 열기’는 이미 실행 중인 Guest의 표시 화면으로 이동하는 동작이다. [Android CLI 브리지](../../android-app/app/src/main/java/alyac/android/ssalsurface/SsalCliBridge.kt) · [관리 화면 진입점](../../android-app/app/src/main/java/alyac/android/ssalsurface/MainActivity.kt) · [CLI 명령 정의](../../src/cli.rs)
 
 ## 구현 순서와 인수 기준
 

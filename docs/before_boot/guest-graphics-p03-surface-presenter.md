@@ -16,7 +16,7 @@
 
 앱과 브리지는 Host network namespace `net:[4026531983]`에 있고 앱의 mount namespace는 별도다. 읽기 전용 SELinux 질의에서 앱 SID의 브리지 `connectto` 및 전용 socket inode `write`가 모두 거부됐다. Guest와 브리지의 SELinux 접근 응답 flags는 0이었다. [앱·ADB namespace](../out/guest-graphics-p03/b-boundary.txt) · [SELinux 조회](../out/guest-graphics-p03/c-policy-queries.txt)
 
-디버그 Activity는 32자리 세션명으로 파일을 선택한다. 수신 스레드가 최대 73바이트만 읽어 길이·매직·width·height·stride·format을 검사하고 RGBA8을 Android ARGB 픽셀로 변환한다. UI 스레드가 현재 Surface에 Bitmap을 그린다. pause 때 observer와 스레드를 종료하고, Surface 파괴 때 렌더링을 중단한다. 입력 파일은 파일 감시를 시작하기 전에 도착하거나 앱이 잠들어 있는 동안 도착해도 다음 resume에서 읽는다. [수신 및 표시](../android-surface/app/src/main/java/alyac/android/ssalsurface/MainActivity.kt) · [프레임 검증 테스트](../android-surface/app/src/test/java/alyac/android/ssalsurface/FrameRecordTest.kt)
+디버그 Activity는 32자리 세션명으로 파일을 선택한다. 수신 스레드가 최대 73바이트만 읽어 길이·매직·width·height·stride·format을 검사하고 RGBA8을 Android ARGB 픽셀로 변환한다. UI 스레드가 현재 Surface에 Bitmap을 그린다. pause 때 observer와 스레드를 종료하고, Surface 파괴 때 렌더링을 중단한다. 입력 파일은 파일 감시를 시작하기 전에 도착하거나 앱이 잠들어 있는 동안 도착해도 다음 resume에서 읽는다. [수신 및 표시](../android-app/app/src/main/java/alyac/android/ssalsurface/MainActivity.kt) · [프레임 검증 테스트](../android-app/app/src/test/java/alyac/android/ssalsurface/FrameRecordTest.kt)
 
 ## P0.3a와 P0.3b 실행 기록
 
@@ -42,7 +42,7 @@ Guest와 브리지는 `/data/local/ssal-shell/p03c.jbwpvC/bridge/frame`의 0600 
 
 ## Presenter 재현
 
-`android-surface`에서 `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest`를 실행하고 `app/build/outputs/apk/debug/app-debug.apk`를 설치한다. `alyac.android.ssalsurface/.MainActivity`를 기본 실행하면 앱 단독 RED를 그린다. 브리지 모드에서는 저장소 루트에서 새 세션을 사용한다. `$bridgeLog`는 종료 코드 0의 새 브리지 실행에서 가져온 전용 로그 경로다.
+`android-app`에서 `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest`를 실행하고 `app/build/outputs/apk/debug/app-debug.apk`를 설치한다. `alyac.android.ssalsurface/.MainActivity`를 기본 실행하면 앱 단독 RED를 그린다. 브리지 모드에서는 저장소 루트에서 새 세션을 사용한다. `$bridgeLog`는 종료 코드 0의 새 브리지 실행에서 가져온 전용 로그 경로다.
 
 ```powershell
 $session = [guid]::NewGuid().ToString('N')

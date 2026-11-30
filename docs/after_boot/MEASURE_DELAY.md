@@ -1,7 +1,7 @@
 
 ### Measure touch latency
 
-Build with `bun run build` and `bun run build:surface-app`. Use the rebuilt module for the Guest session and install `android-surface/app/build/outputs/apk/debug/app-debug.apk` on both Host and Guest. Set `$hostSerial` and `$guestSerial` to their respective ADB serials.
+Build with `bun run build` and `bun run build:surface-app`. Use the rebuilt module for the Guest session and install `android-app/app/build/outputs/apk/debug/app-debug.apk` on both Host and Guest. Set `$hostSerial` and `$guestSerial` to their respective ADB serials.
 
 Enable capture and open the probe in Guest. The `-S` option restarts the Guest app so each run starts with an empty probe file.
 

@@ -11,7 +11,7 @@
 
 ## 2. Host Surface App 소켓 미오픈 (`short MSG_HELLO header` / `Broken pipe`)
 - **문제**: `ssal-relayd`가 `relay-camera.sock`을 accept해도 `alyac.android.ssalsurface` 캐시에 `ssal-presenter.sock`만 있고 `ssal-camera.sock`이 없어 `relayd.log`에 `ssal-relayd-cam: no allowed Host app listening` 기록 후 즉시 EOF 발생.
-- **조치**: 최신 `android-surface` APK 빌드·재설치 후 `MicrophoneService` FGS 기동 시 `ssal-camera.sock`·`ssal-mic.sock` 생성 및 `ssal-relayd-cam: bridging pkg=alyac.android.ssalsurface uid=10059` 확인.
+- **조치**: 최신 `android-app` APK 빌드·재설치 후 `MicrophoneService` FGS 기동 시 `ssal-camera.sock`·`ssal-mic.sock` 생성 및 `ssal-relayd-cam: bridging pkg=alyac.android.ssalsurface uid=10059` 확인.
 
 ## 3. `ssal_camera_ring` 헬퍼 `memfd` 읽기 전용 재오픈 실패
 - **문제**: `GUEST_CAMERA_RELAY hello_recv_from_host fd_present=true` 이후 `camera ring helper could not reopen ring read-only` 오류 발생. `s0` 도메인(`mlstrustedsubject`·`dac_override` 없음)인 `ssal_camera_ring`이 Host `untrusted_app`(`u0_a59`, `s0:c59,c256,c512,c768`)의 `memfd`를 `/proc/self/fd/0`으로 `O_RDONLY` 재오픈하지 못함.

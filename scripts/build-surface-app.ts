@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url"
 
-const cwd = fileURLToPath(new URL("../android-surface", import.meta.url))
+const cwd = fileURLToPath(new URL("../android-app", import.meta.url))
 const args = process.argv.slice(2)
 const tasks = args.length > 0 ? args : [":app:assembleDebug"]
 const command =
