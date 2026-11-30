@@ -93,7 +93,7 @@ fn run_relay_command(args: &[String]) -> Result<String, Box<dyn std::error::Erro
             Ok(serde_json::to_string(&status)?)
         }
         Some("list") if args.len() == 1 => {
-            let apps = ssal::relay::allowlist::load_allowlist(root);
+            let apps: Vec<_> = ssal::relay::allowlist::load_manager(root).into_iter().collect();
             Ok(serde_json::to_string(&apps)?)
         }
         Some("list-installed") if args.len() == 1 => {
@@ -101,11 +101,14 @@ fn run_relay_command(args: &[String]) -> Result<String, Box<dyn std::error::Erro
             Ok(serde_json::to_string(&apps)?)
         }
         Some("allow") if args.len() == 2 => {
-            let app = ssal::relay::allowlist::allow_package(root, &args[1])?;
+            relay_registration("grant", &args[1])?;
+            let app = ssal::relay::allowlist::load_manager(root)
+                .filter(|app| app.package_name == args[1])
+                .ok_or("registered manager is unavailable for relay")?;
             Ok(serde_json::to_string(&app)?)
         }
         Some("revoke") if args.len() == 2 => {
-            let removed = ssal::relay::allowlist::revoke_package(root, &args[1])?;
+            let removed = relay_registration("revoke", &args[1])? == "unregistered";
             Ok(serde_json::json!({
                 "package_name": args[1],
                 "removed": removed
@@ -121,6 +124,18 @@ fn run_relay_command(args: &[String]) -> Result<String, Box<dyn std::error::Erro
                 .into(),
         ),
     }
+}
+
+#[cfg(unix)]
+fn relay_registration(action: &str, package: &str) -> Result<String, Box<dyn std::error::Error>> {
+    if !ssal::relay::allowlist::valid_package_name(package) {
+        return Err("invalid Host package name".into());
+    }
+    let args = ["surface-admin".into(), action.into(), package.into()];
+    let cli::Action::Request(request, None) = cli::parse(&args)? else {
+        unreachable!("surface-admin always sends a daemon request");
+    };
+    send_daemon_request(&request, None)
 }
 
 #[cfg(not(unix))]

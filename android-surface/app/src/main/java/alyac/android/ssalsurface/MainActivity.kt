@@ -5,8 +5,10 @@ import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -23,6 +25,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
+import alyac.android.ssalsurface.ui.components.InitialPermissionDialog
+import alyac.android.ssalsurface.ui.components.InitialPermissionPreferences
+import alyac.android.ssalsurface.ui.components.missingStartupPermissions
 import alyac.android.ssalsurface.ui.home.HomeScreen
 import alyac.android.ssalsurface.ui.images.AddImageScreen
 import alyac.android.ssalsurface.ui.images.ImageDetailScreen
@@ -116,6 +121,16 @@ private fun SsalManagerApp(
     var showCreateDialog by remember { mutableStateOf(false) }
     var creatingProfile by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf<String?>(null) }
+
+    var showPermissionDialog by rememberSaveable {
+        mutableStateOf(
+            missingStartupPermissions(context).isNotEmpty() &&
+                !InitialPermissionPreferences.hasPrompted(context),
+        )
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { }
 
     fun refreshStatus() {
         if (!relayConnected || statusLoading) return
@@ -277,6 +292,23 @@ private fun SsalManagerApp(
                     } else {
                         createError = result.summary
                     }
+                }
+            },
+        )
+    }
+
+    if (showPermissionDialog) {
+        InitialPermissionDialog(
+            onDismiss = {
+                InitialPermissionPreferences.markPrompted(context)
+                showPermissionDialog = false
+            },
+            onConfirm = {
+                InitialPermissionPreferences.markPrompted(context)
+                showPermissionDialog = false
+                val missing = missingStartupPermissions(context)
+                if (missing.isNotEmpty()) {
+                    permissionLauncher.launch(missing.toTypedArray())
                 }
             },
         )

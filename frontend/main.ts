@@ -1,46 +1,25 @@
-declare const ksu:
-  { exec(command: string, options: string, callback: string): void } | undefined
+import { appIdentity, enrichPackages, openAppPicker, validPackageName, type InstalledPackage } from "./app-picker"
 
-interface RelayApp {
-  package_name: string
-  uid: number
-  data_dir: string
-  camera_socket: string
-  mic_socket: string
-  cli_socket: string
-}
-
-interface RelayStatus {
-  running: boolean
-  pid: number | null
-  allowed: RelayApp[]
-}
-
-interface InstalledPackage {
-  package_name: string
-  uid: number
-  data_dir: string
-  is_system: boolean
+interface ManagerSelection {
+  state: "registered" | "unregistered" | "registration-stale"
+  package_name: string | null
 }
 
 const restart = document.querySelector<HTMLButtonElement>("#restart")!
 const status = document.querySelector<HTMLElement>("#status")!
-const grant = document.querySelector<HTMLButtonElement>("#surface-admin-grant")!
+const choose = document.querySelector<HTMLButtonElement>("#surface-admin-grant")!
 const revoke = document.querySelector<HTMLButtonElement>("#surface-admin-revoke")!
 const adminStatus = document.querySelector<HTMLElement>("#surface-admin-status")!
+const currentApp = document.querySelector<HTMLElement>("#surface-admin-app")!
 const relayStatus = document.querySelector<HTMLElement>("#relay-status")!
-const relayAllowedList = document.querySelector<HTMLUListElement>("#relay-allowed-list")!
-const relaySearch = document.querySelector<HTMLInputElement>("#relay-search")!
-const relayShowSystem = document.querySelector<HTMLInputElement>("#relay-show-system")!
-const relayAppSelect = document.querySelector<HTMLSelectElement>("#relay-app-select")!
-const relayAllowBtn = document.querySelector<HTMLButtonElement>("#relay-allow")!
-const relayRefreshBtn = document.querySelector<HTMLButtonElement>("#relay-refresh")!
 
 const modulePath = "/data/adb/modules/ssal"
+const cli = modulePath + "/bin/ssal"
 const callbacks = window as unknown as Record<string, unknown>
 let callbackId = 0
+let selection: ManagerSelection | null = null
 let installedPackages: InstalledPackage[] = []
-let allowedPackages = new Set<string>()
+let busy = true
 
 function exec(command: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -69,173 +48,95 @@ function exec(command: string): Promise<string> {
   })
 }
 
-function validPackageName(name: string): boolean {
-  return /^[A-Za-z0-9_.-]+$/.test(name) && name.includes(".") && !name.includes("..")
+function renderSelection() {
+  const name = selection?.package_name
+  const installed = installedPackages.find((app) => app.package_name === name)
+  currentApp.hidden = !name
+  currentApp.replaceChildren(...(name ? [appIdentity(name, installed?.label)] : []))
+  choose.textContent = name ? "앱 변경" : "앱 선택"
+  choose.disabled = busy || typeof ksu === "undefined"
+  revoke.disabled = busy || !name
+  restart.disabled = busy || typeof ksu === "undefined"
 }
 
-async function updateRegistration(action: "status" | "grant" | "revoke") {
-  restart.disabled = grant.disabled = revoke.disabled = true
+async function refreshSelection() {
+  selection = JSON.parse(await exec(cli + " surface-admin selection")) as ManagerSelection
   adminStatus.textContent = {
-    status: "등록 상태 확인 중…",
-    grant: "등록 중…",
-    revoke: "해제 중…",
-  }[action]
-  try {
-    const state = await exec(`${modulePath}/bin/ssal surface-admin ${action}`)
-    switch (state) {
-      case "registered":
-        adminStatus.textContent = "현재 설치된 SsalSurface가 등록되어 있습니다."
-        revoke.disabled = false
-        break
-      case "unregistered":
-        adminStatus.textContent = "등록된 관리 앱이 없습니다."
-        grant.disabled = false
-        break
-      case "registration-stale":
-        adminStatus.textContent = "SsalSurface가 삭제되었거나 앱 서명이 변경되었습니다."
-        grant.disabled = false
-        revoke.disabled = false
-        break
-      default:
-        throw new Error("알 수 없는 등록 상태")
-    }
-  } catch (error) {
-    adminStatus.textContent = `관리 앱 ${action === "status" ? "조회" : action === "grant" ? "등록" : "해제"} 실패\n${error}`
-    grant.disabled = revoke.disabled = typeof ksu === "undefined"
-  } finally {
-    restart.disabled = false
-  }
-}
-
-function renderAllowedApps(apps: RelayApp[]) {
-  allowedPackages = new Set(apps.map((app) => app.package_name))
-  relayAllowedList.replaceChildren()
-  if (apps.length === 0) {
-    const empty = document.createElement("li")
-    empty.textContent = "현재 허용된 릴레이 앱이 없습니다."
-    relayAllowedList.appendChild(empty)
-    return
-  }
-  for (const app of apps) {
-    const li = document.createElement("li")
-    const meta = document.createElement("div")
-    meta.className = "app-meta"
-    const name = document.createElement("strong")
-    name.textContent = app.package_name
-    const uid = document.createElement("span")
-    uid.className = "app-uid"
-    uid.textContent = `UID ${app.uid}`
-    meta.append(name, uid)
-
-    const removeBtn = document.createElement("button")
-    removeBtn.className = "danger"
-    removeBtn.textContent = "해제"
-    removeBtn.addEventListener("click", () => void revokeRelayApp(app.package_name))
-    li.append(meta, removeBtn)
-    relayAllowedList.appendChild(li)
-  }
-}
-
-function renderPackageSelector() {
-  const query = relaySearch.value.trim().toLowerCase()
-  const includeSystem = relayShowSystem.checked
-  const previous = relayAppSelect.value
-  const filtered = installedPackages.filter((pkg) => {
-    if (!includeSystem && pkg.is_system) return false
-    if (query && !pkg.package_name.toLowerCase().includes(query)) return false
-    return true
-  })
-
-  relayAppSelect.replaceChildren()
-  for (const pkg of filtered) {
-    const option = document.createElement("option")
-    option.value = pkg.package_name
-    const suffix = allowedPackages.has(pkg.package_name) ? " [허용됨]" : ""
-    option.textContent = `${pkg.package_name} (uid ${pkg.uid})${suffix}`
-    relayAppSelect.appendChild(option)
-  }
-  if (previous && filtered.some((p) => p.package_name === previous)) {
-    relayAppSelect.value = previous
-  } else if (filtered.length > 0) {
-    relayAppSelect.selectedIndex = 0
-  }
-  relayAllowBtn.disabled = filtered.length === 0 || typeof ksu === "undefined"
+    registered: "이 앱에 SSAL 릴레이 연결이 허용됩니다.",
+    unregistered: "등록된 관리자 앱이 없습니다.",
+    "registration-stale": "등록된 앱을 확인할 수 없습니다. 앱을 다시 선택해 주세요.",
+  }[selection.state]
 }
 
 async function refreshRelayStatus() {
-  relayStatus.textContent = "릴레이 상태 확인 중…"
   try {
-    const raw = await exec(`${modulePath}/bin/ssal relay status`)
-    const data = JSON.parse(raw) as RelayStatus
-    relayStatus.textContent = data.running
-      ? `ssal-relayd 실행 중 (PID ${data.pid ?? "?"}) · 허용 앱 ${data.allowed.length}개`
-      : `ssal-relayd 중지됨 · 허용 앱 ${data.allowed.length}개`
-    renderAllowedApps(data.allowed)
-    renderPackageSelector()
+    const { running } = JSON.parse(await exec(cli + " relay status")) as { running: boolean }
+    relayStatus.textContent = running ? "릴레이 실행 중" : "릴레이 중지됨"
   } catch (error) {
-    relayStatus.textContent = `릴레이 상태 조회 실패\n${error}`
+    relayStatus.textContent = "릴레이 상태 조회 실패\n" + error
   }
 }
 
-async function refreshInstalledPackages() {
-  relayRefreshBtn.disabled = true
+async function loadApps() {
+  const apps = JSON.parse(await exec(cli + " relay list-installed")) as InstalledPackage[]
+  const uidCounts = new Map<number, number>()
+  for (const { uid } of apps) uidCounts.set(uid, (uidCounts.get(uid) ?? 0) + 1)
+  installedPackages = apps.filter(({ package_name, uid }) => uid >= 10000 && uid < 20000
+    && uidCounts.get(uid) === 1 && validPackageName(package_name))
+  enrichPackages(installedPackages)
+}
+
+async function updateSelection(action: "status" | "grant" | "revoke", packageName?: string) {
+  busy = true
+  renderSelection()
+  adminStatus.textContent = action === "status" ? "등록 상태 확인 중…" : "관리자 앱 설정 저장 중…"
   try {
-    const raw = await exec(`${modulePath}/bin/ssal relay list-installed`)
-    installedPackages = JSON.parse(raw) as InstalledPackage[]
-    renderPackageSelector()
+    if (action === "grant" && packageName && validPackageName(packageName)) {
+      await exec(cli + " surface-admin grant " + packageName)
+    } else if (action === "revoke") {
+      await exec(cli + " surface-admin revoke")
+    }
+    await refreshSelection()
   } catch (error) {
-    relayStatus.textContent = `설치된 앱 목록 조회 실패\n${error}`
+    adminStatus.textContent = "관리자 앱 설정 " + (action === "status" ? "조회" : "저장") + " 실패\n" + error
   } finally {
-    relayRefreshBtn.disabled = typeof ksu === "undefined"
+    busy = false
+    renderSelection()
   }
 }
 
-async function allowSelectedRelayApp() {
-  const pkg = relayAppSelect.value
-  if (!pkg || !validPackageName(pkg)) return
-  relayAllowBtn.disabled = true
+choose.addEventListener("click", async () => {
+  busy = true
+  renderSelection()
   try {
-    await exec(`${modulePath}/bin/ssal relay allow ${pkg}`)
-    await refreshRelayStatus()
+    await loadApps()
+    openAppPicker(
+      installedPackages,
+      selection?.state === "registered" ? selection.package_name : null,
+      (name) => void updateSelection("grant", name),
+    )
   } catch (error) {
-    relayStatus.textContent = `릴레이 앱 허용 실패\n${error}`
+    adminStatus.textContent = "설치된 앱 목록 조회 실패\n" + error
   } finally {
-    renderPackageSelector()
+    busy = false
+    renderSelection()
   }
-}
-
-async function revokeRelayApp(pkg: string) {
-  if (!validPackageName(pkg)) return
-  try {
-    await exec(`${modulePath}/bin/ssal relay revoke ${pkg}`)
-    await refreshRelayStatus()
-  } catch (error) {
-    relayStatus.textContent = `릴레이 앱 해제 실패\n${error}`
-  }
-}
-
-grant.addEventListener("click", () => void updateRegistration("grant"))
-revoke.addEventListener("click", () => void updateRegistration("revoke"))
-relaySearch.addEventListener("input", () => renderPackageSelector())
-relayShowSystem.addEventListener("change", () => renderPackageSelector())
-relayAllowBtn.addEventListener("click", () => void allowSelectedRelayApp())
-relayRefreshBtn.addEventListener("click", () => {
-  void refreshRelayStatus()
-  void refreshInstalledPackages()
 })
+revoke.addEventListener("click", () => void updateSelection("revoke"))
 restart.addEventListener("click", async () => {
-  restart.disabled = grant.disabled = revoke.disabled = true
+  busy = true
+  renderSelection()
+  status.hidden = false
   status.textContent = "재시작 중…"
   try {
-    await exec(`sh ${modulePath}/restart.sh`)
-    status.textContent = "ssald 및 ssal-relayd가 실행 중입니다."
+    await exec("sh " + modulePath + "/restart.sh")
+    status.textContent = "관리 데몬을 다시 시작했습니다."
   } catch (error) {
-    status.textContent = `재시작 실패\n${error}`
+    status.textContent = "재시작 실패\n" + error
   }
-  await updateRegistration("status")
-  await refreshRelayStatus()
+  await Promise.all([updateSelection("status"), refreshRelayStatus()])
 })
 
-void updateRegistration("status")
+void updateSelection("status")
 void refreshRelayStatus()
-void refreshInstalledPackages()
+void loadApps().then(renderSelection, () => {})

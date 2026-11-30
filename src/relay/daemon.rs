@@ -1,7 +1,8 @@
-use super::allowlist::{load_allowlist, RelayApp};
+use super::allowlist::{
+    load_manager, manager_candidate, manager_is_selected, verify_manager, AppIdentity, RelayApp,
+};
 use super::{camera_socket_path, control_socket_path, mic_socket_path};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
 #[cfg(test)]
@@ -94,17 +95,22 @@ fn bind_root_listener(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-fn find_first_app_stream(
-    allowlist: &[RelayApp],
-    select_socket: fn(&RelayApp) -> &str,
-) -> Option<(RelayApp, UnixStream)> {
-    for app in allowlist {
-        let path = select_socket(app);
-        if let Ok(stream) = connect_verified(path, app.uid) {
-            return Some((app.clone(), stream));
+#[derive(Clone)]
+struct ActiveManager {
+    app: RelayApp,
+    identity: AppIdentity,
+    stop: Arc<AtomicBool>,
+}
+
+impl ActiveManager {
+    fn connect(&self, root: &Path, socket: &str) -> Option<UnixStream> {
+        if self.stop.load(Ordering::Acquire) {
+            return None;
         }
+        let stream = connect_verified(socket, self.app.uid).ok()?;
+        (verify_manager(root, &self.identity, self.app.uid) && !self.stop.load(Ordering::Acquire))
+            .then_some(stream)
     }
-    None
 }
 
 fn recv_with_fds(fd: RawFd, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
@@ -228,6 +234,9 @@ pub fn bridge_streams(
                 continue;
             }
             return Err(io::Error::last_os_error());
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
         }
         if rc == 0 {
             continue;
@@ -356,7 +365,7 @@ fn dispatch_cli_line(trimmed: &str, fds: Vec<OwnedFd>, ssal_bin: &Path) -> CliRe
     }
 }
 
-fn handle_cli_connection(stream: UnixStream, ssal_bin: &Path, active: &AtomicBool) {
+fn handle_cli_connection(stream: UnixStream, ssal_bin: &Path, stop: &AtomicBool) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let mut writer = match stream.try_clone() {
         Ok(w) => w,
@@ -365,8 +374,11 @@ fn handle_cli_connection(stream: UnixStream, ssal_bin: &Path, active: &AtomicBoo
     let mut buf = [0u8; 4096];
     let mut pending_bytes = Vec::<u8>::new();
     let mut pending_fds = Vec::<OwnedFd>::new();
-    while active.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Acquire) {
         while let Some(pos) = pending_bytes.iter().position(|&b| b == b'\n') {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
             let line_bytes: Vec<u8> = pending_bytes.drain(..=pos).collect();
             let line_fds: Vec<OwnedFd> = pending_fds.drain(..).collect();
             let line = String::from_utf8_lossy(&line_bytes);
@@ -407,89 +419,72 @@ fn handle_cli_connection(stream: UnixStream, ssal_bin: &Path, active: &AtomicBoo
     }
 }
 
-fn cli_app_loop(app: RelayApp, active: Arc<AtomicBool>, ssal_bin: PathBuf) {
-    while active.load(Ordering::Relaxed) {
-        match connect_verified(&app.cli_socket, app.uid) {
-            Ok(stream) => {
-                eprintln!(
-                    "ssal_relayd_cli_connected pkg={} uid={}",
-                    app.package_name, app.uid
-                );
-                handle_cli_connection(stream, &ssal_bin, &active);
-                eprintln!(
-                    "ssal_relayd_cli_disconnected pkg={} uid={}",
-                    app.package_name, app.uid
-                );
-            }
-            Err(_) => {}
+fn cli_app_loop(root: PathBuf, manager: ActiveManager, ssal_bin: PathBuf) {
+    let app = &manager.app;
+    while !manager.stop.load(Ordering::Acquire) {
+        if let Some(stream) = manager.connect(&root, &app.cli_socket) {
+            eprintln!(
+                "ssal_relayd_cli_connected pkg={} uid={}",
+                app.package_name, app.uid
+            );
+            handle_cli_connection(stream, &ssal_bin, &manager.stop);
         }
-        for _ in 0..5 {
-            if !active.load(Ordering::Relaxed) {
-                return;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
+        thread::sleep(Duration::from_millis(500));
     }
 }
 
 fn spawn_stream_relay(
     name: &'static str,
     sock_path: PathBuf,
-    allowlist: Arc<Mutex<Vec<RelayApp>>>,
+    root: PathBuf,
+    selection: Arc<Mutex<Option<ActiveManager>>>,
     stop: Arc<AtomicBool>,
     select_socket: fn(&RelayApp) -> &str,
     pass_fds: bool,
 ) -> io::Result<thread::JoinHandle<()>> {
     let listener = bind_root_listener(&sock_path)?;
     listener.set_nonblocking(true)?;
-    thread::Builder::new()
-        .name(name.into())
-        .spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((guest_stream, _)) => {
-                        if peer_uid(guest_stream.as_raw_fd()).ok() != Some(0) {
-                            continue;
+    thread::Builder::new().name(name.into()).spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((guest_stream, _)) => {
+                    if peer_uid(guest_stream.as_raw_fd()).ok() != Some(0) {
+                        continue;
+                    }
+                    let _ = guest_stream.set_nonblocking(false);
+                    let Some(manager) = selection.lock().unwrap().clone() else {
+                        continue;
+                    };
+                    let Some(app_stream) = manager.connect(&root, select_socket(&manager.app))
+                    else {
+                        continue;
+                    };
+                    thread::spawn(move || {
+                        eprintln!(
+                            "{name}: bridging pkg={} uid={}",
+                            manager.app.package_name, manager.app.uid
+                        );
+                        if let Err(err) =
+                            bridge_streams(guest_stream, app_stream, &manager.stop, pass_fds)
+                        {
+                            eprintln!("{name}: bridge ended ({err})");
                         }
-                        let _ = guest_stream.set_nonblocking(false);
-                        let snapshot = allowlist.lock().unwrap().clone();
-                        let Some((app, app_stream)) =
-                            find_first_app_stream(&snapshot, select_socket)
-                        else {
-                            eprintln!("{name}: no allowed Host app listening");
-                            continue;
-                        };
-                        let stop_clone = Arc::clone(&stop);
-                        thread::spawn(move || {
-                            eprintln!(
-                                "{name}: bridging pkg={} uid={}",
-                                app.package_name, app.uid
-                            );
-                            if let Err(err) =
-                                bridge_streams(guest_stream, app_stream, &stop_clone, pass_fds)
-                            {
-                                eprintln!("{name}: bridge ended ({err})");
-                            }
-                        });
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(100));
-                    }
-                    Err(e) => {
-                        eprintln!("{name}: accept error: {e}");
-                        thread::sleep(Duration::from_millis(200));
-                    }
+                    });
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(100));
+                }
+                Err(e) => {
+                    eprintln!("{name}: accept error: {e}");
+                    thread::sleep(Duration::from_millis(200));
                 }
             }
-            let _ = fs::remove_file(&sock_path);
-        })
+        }
+        let _ = fs::remove_file(&sock_path);
+    })
 }
 
-fn spawn_control_loop(
-    root: PathBuf,
-    allowlist: Arc<Mutex<Vec<RelayApp>>>,
-    stop: Arc<AtomicBool>,
-) -> io::Result<thread::JoinHandle<()>> {
+fn spawn_control_loop(root: PathBuf, stop: Arc<AtomicBool>) -> io::Result<thread::JoinHandle<()>> {
     let sock_path = control_socket_path(&root);
     let listener = bind_root_listener(&sock_path)?;
     listener.set_nonblocking(true)?;
@@ -511,7 +506,7 @@ fn spawn_control_loop(
                                 let status = RelayStatus {
                                     running: true,
                                     pid: Some(std::process::id()),
-                                    allowed: allowlist.lock().unwrap().clone(),
+                                    allowed: Vec::new(),
                                 };
                                 if let Ok(json) = serde_json::to_vec(&status) {
                                     let _ = stream.write_all(&json);
@@ -538,7 +533,7 @@ fn spawn_control_loop(
 }
 
 pub fn query_status(root: &Path) -> RelayStatus {
-    let allowed = load_allowlist(root);
+    let allowed = load_manager(root).into_iter().collect();
     let sock = control_socket_path(root);
     if let Ok(mut stream) = UnixStream::connect(&sock) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -547,7 +542,10 @@ pub fn query_status(root: &Path) -> RelayStatus {
             if stream.read_to_end(&mut buf).is_ok() {
                 if let Ok(status) = serde_json::from_slice::<serde_json::Value>(&buf) {
                     return RelayStatus {
-                        running: status.get("running").and_then(|v| v.as_bool()).unwrap_or(true),
+                        running: status
+                            .get("running")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true),
                         pid: status.get("pid").and_then(|v| v.as_u64()).map(|p| p as u32),
                         allowed,
                     };
@@ -574,14 +572,15 @@ pub fn stop_daemon(root: &Path) -> io::Result<String> {
 
 pub fn run_daemon(root: &Path) -> io::Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
-    let allowlist = Arc::new(Mutex::new(load_allowlist(root)));
+    let selection = Arc::new(Mutex::new(None::<ActiveManager>));
     let ssal_bin = ssal_binary_path();
 
-    let ctl = spawn_control_loop(root.to_path_buf(), Arc::clone(&allowlist), Arc::clone(&stop))?;
+    let ctl = spawn_control_loop(root.to_path_buf(), Arc::clone(&stop))?;
     let cam = spawn_stream_relay(
         "ssal-relayd-cam",
         camera_socket_path(root),
-        Arc::clone(&allowlist),
+        root.to_path_buf(),
+        Arc::clone(&selection),
         Arc::clone(&stop),
         |app| &app.camera_socket,
         true,
@@ -589,47 +588,48 @@ pub fn run_daemon(root: &Path) -> io::Result<()> {
     let mic = spawn_stream_relay(
         "ssal-relayd-mic",
         mic_socket_path(root),
-        Arc::clone(&allowlist),
+        root.to_path_buf(),
+        Arc::clone(&selection),
         Arc::clone(&stop),
         |app| &app.mic_socket,
         false,
     )?;
 
-    let mut workers: HashMap<String, (RelayApp, Arc<AtomicBool>)> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
-        let latest = load_allowlist(root);
-        *allowlist.lock().unwrap() = latest.clone();
-
-        let desired: HashMap<String, RelayApp> = latest
-            .into_iter()
-            .map(|app| (app.package_name.clone(), app))
-            .collect();
-
-        workers.retain(|pkg, (existing, active)| {
-            let keep = desired.get(pkg).is_some_and(|next| next == existing);
-            if !keep {
-                active.store(false, Ordering::Relaxed);
-            }
-            keep
-        });
-
-        for (pkg, app) in desired {
-            if !workers.contains_key(&pkg) {
-                let active = Arc::new(AtomicBool::new(true));
-                let active_clone = Arc::clone(&active);
-                let app_clone = app.clone();
-                let bin_clone = ssal_bin.clone();
-                thread::Builder::new()
-                    .name(format!("cli-{pkg}"))
-                    .spawn(move || cli_app_loop(app_clone, active_clone, bin_clone))?;
-                workers.insert(pkg, (app, active));
+        let next = manager_candidate(root);
+        {
+            let mut current = selection.lock().unwrap();
+            if current
+                .as_ref()
+                .map(|manager| (&manager.identity, &manager.app))
+                != next.as_ref().map(|(identity, app)| (identity, app))
+            {
+                if let Some(manager) = current.take() {
+                    manager.stop.store(true, Ordering::Release);
+                }
+                if let Some((identity, app)) =
+                    next.filter(|(identity, _)| manager_is_selected(root, identity))
+                {
+                    let manager = ActiveManager {
+                        identity,
+                        app,
+                        stop: Arc::new(AtomicBool::new(false)),
+                    };
+                    let worker = manager.clone();
+                    let root = root.to_path_buf();
+                    let bin = ssal_bin.clone();
+                    thread::Builder::new()
+                        .name("ssal-relayd-cli".into())
+                        .spawn(move || cli_app_loop(root, worker, bin))?;
+                    *current = Some(manager);
+                }
             }
         }
         thread::sleep(Duration::from_millis(500));
     }
 
-    for (_, (_, active)) in workers {
-        active.store(false, Ordering::Relaxed);
+    if let Some(manager) = selection.lock().unwrap().take() {
+        manager.stop.store(true, Ordering::Release);
     }
     let _ = ctl.join();
     let _ = cam.join();
@@ -705,10 +705,10 @@ mod tests {
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
 
         let (client, server) = UnixStream::pair().unwrap();
-        let active = Arc::new(AtomicBool::new(true));
-        let active_clone = Arc::clone(&active);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop);
         let bin_clone = bin.clone();
-        let handle = thread::spawn(move || handle_cli_connection(server, &bin_clone, &active_clone));
+        let handle = thread::spawn(move || handle_cli_connection(server, &bin_clone, &stop_clone));
 
         let (pipe_r, pipe_w) = os_pipe_pair();
         let mut writer = fs::File::from(pipe_w);
@@ -726,7 +726,7 @@ mod tests {
         assert_eq!(resp["ok"], true);
         assert_eq!(resp["stdout"], "hello-fd");
 
-        active.store(false, Ordering::Relaxed);
+        stop.store(true, Ordering::Release);
         drop(client);
         handle.join().unwrap();
         let _ = fs::remove_dir_all(&dir);

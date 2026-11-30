@@ -1,12 +1,18 @@
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::Path;
-use std::sync::Mutex;
+use std::process::Command;
 
-pub const RELAY_ALLOW_FILE: &str = "state/relay-allow.json";
+pub const MANAGER_FILE: &str = "surface-admin.json";
 const PACKAGES_LIST_PATH: &str = "/data/system/packages.list";
-static ALLOW_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct AppIdentity {
+    pub package_id: String,
+    pub signing_cert_sha256: Vec<String>,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct RelayApp {
@@ -86,9 +92,12 @@ pub fn parse_packages_list_all(contents: &str) -> Vec<InstalledPackage> {
 }
 
 pub fn find_package(contents: &str, package_name: &str) -> Option<RelayApp> {
-    parse_packages_list_all(contents)
+    let line = contents
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(package_name))?;
+    parse_packages_list_all(line)
         .into_iter()
-        .find(|pkg| pkg.package_name == package_name)
+        .next()
         .map(|pkg| relay_app_from_fields(&pkg.package_name, pkg.uid, &pkg.data_dir))
 }
 
@@ -99,101 +108,121 @@ pub fn list_installed_packages() -> io::Result<Vec<InstalledPackage>> {
             format!("failed to read {PACKAGES_LIST_PATH}: {e}"),
         )
     })?;
-    Ok(parse_packages_list_all(&packages_list))
-}
-
-pub fn load_allowlist(root: &Path) -> Vec<RelayApp> {
-    let path = root.join(RELAY_ALLOW_FILE);
-    let Ok(bytes) = fs::read(path) else {
-        return Vec::new();
-    };
-    serde_json::from_slice(&bytes).unwrap_or_default()
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    let output = Command::new("/system/bin/cmd")
+        .args(["package", "list", "packages", "-U", "--user", "0"])
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "cannot list Host user 0 packages: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
     }
-    let tmp = path.with_extension("tmp");
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(&tmp, path)?;
-    if let Some(parent) = path.parent() {
-        if let Ok(dir) = File::open(parent) {
-            let _ = dir.sync_all();
-        }
-    }
-    Ok(())
+    let packages_for_user = String::from_utf8_lossy(&output.stdout);
+    let installed: std::collections::HashMap<_, _> = packages_for_user
+        .lines()
+        .filter_map(|line| {
+            let (name, uid) = line.strip_prefix("package:")?.split_once(" uid:")?;
+            Some((name, uid.parse::<u32>().ok()?))
+        })
+        .collect();
+    Ok(parse_packages_list_all(&packages_list)
+        .into_iter()
+        .filter(|app| installed.get(app.package_name.as_str()) == Some(&app.uid))
+        .collect())
 }
 
-pub fn allow_package(root: &Path, package_name: &str) -> io::Result<RelayApp> {
-    if !valid_package_name(package_name) {
+pub fn read_manager(root: &Path) -> io::Result<Option<AppIdentity>> {
+    match fs::read(root.join(MANAGER_FILE)) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn parse_signers(package: &str, output: &str) -> io::Result<Option<(AppIdentity, u32)>> {
+    if output.trim() == "missing" {
+        return Ok(None);
+    }
+    let mut lines = output.lines();
+    let uid = lines
+        .next()
+        .and_then(|line| line.parse::<u32>().ok())
+        .filter(|uid| (10000..20000).contains(uid))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid Host app UID"))?;
+    let mut certs: Vec<_> = lines.map(str::to_owned).collect();
+    if certs.is_empty()
+        || certs.iter().any(|digest| {
+            digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+    {
         return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("invalid package name '{package_name}'"),
+            io::ErrorKind::InvalidData,
+            "invalid Host signing certificates",
         ));
     }
-    let packages_list = fs::read_to_string(PACKAGES_LIST_PATH).map_err(|e| {
-        io::Error::new(
-            e.kind(),
-            format!("failed to read {PACKAGES_LIST_PATH}: {e}"),
-        )
-    })?;
-    let app = find_package(&packages_list, package_name).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("package '{package_name}' not found in {PACKAGES_LIST_PATH}"),
-        )
-    })?;
-
-    let _guard = ALLOW_LOCK.lock().unwrap();
-    let mut list = load_allowlist(root);
-    if let Some(existing) = list.iter_mut().find(|a| a.package_name == package_name) {
-        *existing = app.clone();
-    } else {
-        list.push(app.clone());
-    }
-    let json = serde_json::to_vec_pretty(&list).map_err(io::Error::other)?;
-    write_atomic(&root.join(RELAY_ALLOW_FILE), &json)?;
-    Ok(app)
+    certs.sort_unstable();
+    certs.dedup();
+    Ok(Some((
+        AppIdentity {
+            package_id: package.into(),
+            signing_cert_sha256: certs,
+        },
+        uid,
+    )))
 }
 
-pub fn revoke_package(root: &Path, package_name: &str) -> io::Result<bool> {
-    if !valid_package_name(package_name) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("invalid package name '{package_name}'"),
-        ));
+pub fn installed_identity(package: &str) -> io::Result<Option<(AppIdentity, u32)>> {
+    let jar = std::env::current_exe()?.with_file_name("surface-signers.jar");
+    let output = Command::new("/system/bin/app_process64")
+        .env("CLASSPATH", jar)
+        .args(["/system/bin", "dev.ssal.surface.SurfaceSigners", package])
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "Host Package Manager ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
     }
-    let _guard = ALLOW_LOCK.lock().unwrap();
-    let mut list = load_allowlist(root);
-    let before = list.len();
-    list.retain(|a| a.package_name != package_name);
-    if list.len() == before {
-        return Ok(false);
+    parse_signers(
+        package,
+        std::str::from_utf8(&output.stdout).map_err(io::Error::other)?,
+    )
+}
+
+pub(crate) fn manager_candidate(root: &Path) -> Option<(AppIdentity, RelayApp)> {
+    let identity = read_manager(root).ok().flatten()?;
+    if !valid_package_name(&identity.package_id) || identity.signing_cert_sha256.is_empty() {
+        return None;
     }
-    let json = serde_json::to_vec_pretty(&list).map_err(io::Error::other)?;
-    write_atomic(&root.join(RELAY_ALLOW_FILE), &json)?;
-    Ok(true)
+    let packages = fs::read_to_string(PACKAGES_LIST_PATH).ok()?;
+    let app = find_package(&packages, &identity.package_id)?;
+    (10000..20000).contains(&app.uid).then_some((identity, app))
+}
+
+pub(crate) fn verify_manager(root: &Path, identity: &AppIdentity, uid: u32) -> bool {
+    installed_identity(&identity.package_id).is_ok_and(|installed| {
+        installed.is_some_and(|(installed, installed_uid)| {
+            installed == *identity && installed_uid == uid
+        })
+    }) && manager_is_selected(root, identity)
+}
+
+pub(crate) fn manager_is_selected(root: &Path, identity: &AppIdentity) -> bool {
+    read_manager(root).is_ok_and(|selection| selection.as_ref() == Some(identity))
+}
+
+pub fn load_manager(root: &Path) -> Option<RelayApp> {
+    let (identity, app) = manager_candidate(root)?;
+    verify_manager(root, &identity, app.uid).then_some(app)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_root() -> std::path::PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!("ssal-relay-allow-test-{nanos}"))
-    }
 
     #[test]
     fn parses_packages_and_builds_socket_paths() {
@@ -226,15 +255,17 @@ badpkg 1000 0 /data/user/0/badpkg
     }
 
     #[test]
-    fn allow_and_revoke_round_trip_with_temp_file() {
-        let root = temp_root();
-        let app = relay_app_from_fields("com.example.mgr", 10500, "/data/user/0/com.example.mgr");
-        let json = serde_json::to_vec_pretty(&vec![app.clone()]).unwrap();
-        write_atomic(&root.join(RELAY_ALLOW_FILE), &json).unwrap();
-        assert_eq!(load_allowlist(&root), vec![app]);
-        assert!(revoke_package(&root, "com.example.mgr").unwrap());
-        assert!(load_allowlist(&root).is_empty());
-        assert!(!revoke_package(&root, "com.example.mgr").unwrap());
-        let _ = fs::remove_dir_all(&root);
+    fn manager_identity_checks_package_and_exact_signer_set() {
+        let package = "com.example.manager";
+        let first = "a".repeat(64);
+        let second = "b".repeat(64);
+        let output = format!("10001\n{first}\n{second}\n");
+        let saved = parse_signers(package, &output).unwrap();
+        assert!(saved == parse_signers(package, &format!("10001\n{second}\n{first}\n")).unwrap());
+        assert!(saved != parse_signers(package, &format!("10001\n{first}\n")).unwrap());
+        assert!(saved != parse_signers("org.example.other", &output).unwrap());
+        assert!(parse_signers(package, "missing\n").unwrap().is_none());
+        assert!(parse_signers(package, "1000\n").is_err());
+        assert!(parse_signers(package, "10001\nuntrusted output").is_err());
     }
 }

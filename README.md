@@ -45,6 +45,8 @@ adb install ssal-surface.apk
 ssal allow alyac.android.ssalsurface
 ```
 
+In the SSAL module's KernelSU WebUI, choose **SSAL 관리자 앱** and save the app to enable its CLI, camera, and microphone relays. Only one app can be registered. If you previously configured relay access without registering a manager, select the app again.
+
 ### Prepare system image
 
 ```sh

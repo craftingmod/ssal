@@ -303,7 +303,7 @@ fn handle(
                 Err(e) => reply(&mut stream, false, format!("allow failed: {e}")),
             }
         }
-        "surface-admin" => match super::surface_admin::registration(&root, req.profile_name.as_deref()) {
+        "surface-admin" => match super::surface_admin::registration(&root, req.profile_name.as_deref(), req.config_value.as_deref()) {
             Ok(state) => reply(&mut stream, true, state),
             Err(error) => reply(&mut stream, false, format!("surface-admin: {error}")),
         },

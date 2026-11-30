@@ -25,4 +25,10 @@
     <string name="profile_detail_camera_summary">이 게스트 프로필에서 호스트 카메라 사용을 허용합니다</string>
     <string name="profile_detail_mic_title">마이크</string>
     <string name="profile_detail_mic_summary">이 게스트 프로필에서 호스트 마이크 사용을 허용합니다</string>
+    <string name="startup_permissions_title">권한 요청</string>
+    <string name="startup_permissions_notifications">• 알림: Guest OS 세션을 유지하는 Foreground Service 실행을 위해 필요합니다.</string>
+    <string name="startup_permissions_media">• 카메라 및 마이크: Guest OS에서 카메라와 마이크를 사용하기 위해 필요합니다.</string>
+    <string name="startup_permissions_denial_note">안내: 권한 거부 시의 동작은 테스트되지 않았습니다.</string>
+    <string name="startup_permissions_later">나중에</string>
+    <string name="startup_permissions_allow">권한 허용</string>
 </resources>

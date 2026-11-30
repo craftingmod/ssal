@@ -50,8 +50,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "surface-admin",
-        "status|grant|revoke",
-        "Manage registration of the installed Host SsalSurface APK",
+        "status|selection|grant [PACKAGE_NAME]|revoke [PACKAGE_NAME]",
+        "Manage the registered Host SSAL manager app",
     ),
     (
         "relay",
@@ -278,7 +278,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
     }
     let (minimum, maximum) = match *command {
         "doctor" | "stop" => (0, 1),
-        "create" => (1, 2),
+        "create" | "surface-admin" => (1, 2),
         "config" => (1, 3),
         "add" => (2, 2),
         "status" | "logs" | "logcat" | "return" | "stop-for-restart" => (0, 0),
@@ -307,6 +307,13 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
         {
             return Err(format!("allow: invalid package name '{name}'"));
+        }
+    } else if *command == "surface-admin" {
+        match operands.as_slice() {
+            [action] if matches!(action.as_str(), "status" | "selection" | "grant" | "revoke") => {}
+            [action, package] if matches!(action.as_str(), "grant" | "revoke")
+                && ssal::relay::allowlist::valid_package_name(package) => {}
+            _ => return Err(format!("Usage: ssal {command} {usage}")),
         }
     } else {
         let check_count = match *command {
@@ -356,6 +363,10 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
             request.profile_name = Some(operands[0].clone());
             request.config_key = operands.get(1).cloned();
             request.config_value = operands.get(2).cloned();
+        }
+        "surface-admin" => {
+            request.profile_name = operands.first().cloned();
+            request.config_value = operands.get(1).cloned();
         }
         _ => request.profile_name = operands.first().cloned(),
     }
@@ -489,6 +500,21 @@ mod tests {
 
     fn parse_words(args: &[&str]) -> Result<Action, String> {
         parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn manager_selection_accepts_only_package_operands_on_grant_or_revoke() {
+        for action in ["grant", "revoke"] {
+            let Action::Request(request, None) =
+                parse_words(&["surface-admin", action, "com.example.manager"]).unwrap()
+            else {
+                panic!("expected a manager request");
+            };
+            assert_eq!(request.profile_name.as_deref(), Some(action));
+            assert_eq!(request.config_value.as_deref(), Some("com.example.manager"));
+            assert!(parse_words(&["surface-admin", action, "not a package"]).is_err());
+        }
+        assert!(parse_words(&["surface-admin", "selection", "com.example.manager"]).is_err());
     }
 
     #[test]

@@ -1,7 +1,12 @@
 :root {
   color-scheme: light dark;
   font-family: system-ui, sans-serif;
+  --surface: light-dark(#fff, #1d222a);
+  --muted: light-dark(#505c71, #b0bbcb);
+  --border: light-dark(#dcdfe6, #384152);
+  --accent: light-dark(#3859c3, #a6b8ff);
 }
+[hidden] { display: none !important; }
 body {
   margin: 0;
   background: light-dark(#f5f6f8, #14171c);
@@ -19,8 +24,8 @@ section {
   margin: 1.5rem 0;
   padding: 1rem;
   border-radius: 0.75rem;
-  background: light-dark(#ffffff, #1d222a);
-  border: 1px solid light-dark(#dcdfe6, #2d3440);
+  background: var(--surface);
+  border: 1px solid var(--border);
 }
 h2 {
   margin-top: 0;
@@ -40,30 +45,23 @@ button {
   cursor: pointer;
 }
 button.secondary {
-  background: light-dark(#64748b, #475569);
-}
-button.danger {
-  background: #c94141;
-  padding: 0.4rem 0.75rem;
-  font-size: 0.875rem;
+  background: light-dark(#eef1f7, #303947);
+  color: inherit;
 }
 button:disabled {
   opacity: 0.55;
-  cursor: wait;
+  cursor: default;
 }
-.relay-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 0.65rem;
-  margin-top: 0.75rem;
+button:focus-visible, input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
-.relay-controls input[type="search"],
-.relay-controls select {
+#picker-search {
   width: 100%;
   box-sizing: border-box;
   padding: 0.6rem 0.75rem;
   border-radius: 0.5rem;
-  border: 1px solid light-dark(#cbd5e1, #384152);
+  border: 1px solid var(--border);
   background: light-dark(#f8fafc, #14171c);
   color: inherit;
   font: inherit;
@@ -79,32 +77,106 @@ button:disabled {
   gap: 0.5rem;
   flex-wrap: wrap;
 }
-.app-list {
-  list-style: none;
-  padding: 0;
-  margin: 0.75rem 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
+.current-app {
+  padding: 0.75rem;
+  border-radius: 0.65rem;
+  background: light-dark(#f2f5fa, #171b22);
 }
-.app-list li {
+.app-identity {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  min-width: 0;
   gap: 0.75rem;
-  padding: 0.55rem 0.75rem;
-  border-radius: 0.5rem;
-  background: light-dark(#f1f5f9, #14171c);
-  font-size: 0.92rem;
+}
+.app-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  flex: none;
+  border-radius: 0.8rem;
+  background: light-dark(#e3e9f8, #35415b);
+  color: var(--accent);
+  font-weight: 650;
+}
+.app-icon img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0.1rem;
+  box-sizing: border-box;
+  border-radius: inherit;
+  object-fit: contain;
+  background: var(--surface);
 }
 .app-meta {
   display: flex;
   flex-direction: column;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
-.app-uid {
+.app-package {
   font-size: 0.8rem;
-  opacity: 0.75;
+  color: var(--muted);
+}
+dialog {
+  width: min(31rem, calc(100% - 1.25rem));
+  max-width: none;
+  max-height: min(38rem, calc(100dvh - 2rem));
+  box-sizing: border-box;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 1.15rem;
+  background: var(--surface);
+  color: inherit;
+  box-shadow: 0 1.25rem 4rem #09122055;
+}
+dialog::backdrop { background: #081018a6; }
+dialog form {
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
+}
+.picker-header, .picker-footer, .picker-empty { padding: 1rem; }
+.picker-header .checkbox-label { margin-top: 0.65rem; }
+.picker-header p {
+  margin: 0 0 0.85rem;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+.picker-apps {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 0.6rem;
+}
+.picker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 3.75rem;
+  padding: 0.3rem 0.65rem;
+  border-radius: 0.65rem;
+  cursor: pointer;
+}
+.picker-row:hover, .picker-row:has(:checked) {
+  background: light-dark(#eef3ff, #2a354d);
+}
+.picker-row input, .checkbox-label input {
+  width: 1.15rem;
+  height: 1.15rem;
+  flex: none;
+  accent-color: var(--accent);
+}
+.picker-footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--border);
+}
+.picker-empty {
+  margin: 0;
+  color: var(--muted);
 }
 #status, #surface-admin-status, #relay-status {
   white-space: pre-wrap;

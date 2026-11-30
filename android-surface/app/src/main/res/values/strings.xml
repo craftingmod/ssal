@@ -157,4 +157,10 @@
     <string name="about_version_title">Version</string>
     <string name="about_architecture_title">Architecture</string>
     <string name="about_architecture_summary">Miuix Compose manager over ssal-relayd / ssald with independent Guest Surface task</string>
+    <string name="startup_permissions_title">Permissions Required</string>
+    <string name="startup_permissions_notifications">• Notifications: Required to run the Foreground Service for Guest OS sessions.</string>
+    <string name="startup_permissions_media">• Camera &amp; Microphone: Required for the Guest OS to use the camera and microphone.</string>
+    <string name="startup_permissions_denial_note">Note: Denying these permissions has not been tested.</string>
+    <string name="startup_permissions_later">Later</string>
+    <string name="startup_permissions_allow">Grant Permissions</string>
 </resources>

@@ -18,17 +18,20 @@ public final class SurfaceSigners {
             return;
         }
         if (!packageId.equals(info.packageName) || info.applicationInfo == null || info.sharedUserId != null) {
-            throw new IllegalStateException("SsalSurface must have an exclusive Host app UID");
+            System.out.println("missing");
+            return;
         }
         int uid = info.applicationInfo.uid;
         String[] packages = (String[]) api.getMethod("getPackagesForUid", int.class).invoke(pm, uid);
         if (uid < 10000 || uid >= 20000 || packages == null || packages.length != 1 || !packageId.equals(packages[0])) {
-            throw new IllegalStateException("SsalSurface must have an exclusive Host app UID");
+            System.out.println("missing");
+            return;
         }
         Signature[] signers = info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners();
         if (signers == null || signers.length == 0) {
-            throw new IllegalStateException("SsalSurface has no signing certificates");
+            throw new IllegalStateException(packageId + " has no signing certificates");
         }
+        System.out.println(uid);
         MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
         for (Signature signer : signers) {
             StringBuilder hex = new StringBuilder(64);
