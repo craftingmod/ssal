@@ -58,6 +58,8 @@ pub(super) fn create_profile(
             "mount_profile": crate::guest::concurrent::mount_profile::PROFILE_NAME,
              "adguard_ca": false,
              "adguard_proxy": false,
+             "camera": true,
+             "mic": true,
             "guest_lock_compat": ssal::guest_lock_compat::Config::default(),
             "guest_lock_compat_creation": {"version": 1, "userdata_state": "empty-at-creation", "application_phase": "before-first-service", "migration_allowed": false},
             "device": {"product_device": property("ro.product.device"), "product_model": property("ro.product.model"), "build_fingerprint": property("ro.build.fingerprint"), "configuration": null},
@@ -98,7 +100,7 @@ pub(super) fn configure_profile(
     key: Option<&str>,
     value: Option<&str>,
 ) -> io::Result<String> {
-    const KEYS: [&str; 3] = ["microg", "adguard_ca", "adguard_proxy"];
+    const KEYS: [&str; 5] = ["microg", "adguard_ca", "adguard_proxy", "camera", "mic"];
     if !valid_image_name(name) || key.is_some_and(|key| !valid_image_name(key)) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -121,11 +123,12 @@ pub(super) fn configure_profile(
     }
     let mut profile: serde_json::Value = serde_json::from_slice(&fs::read(&profile_path)?)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let default_for = |key: &str| matches!(key, "camera" | "mic");
     let enabled_for = |key: &str| {
         profile
             .get(key)
             .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
+            .unwrap_or_else(|| default_for(key))
     };
     let Some(key) = key else {
         let settings = serde_json::Map::from_iter(
@@ -283,7 +286,13 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&configure_profile(
                 &root, "profile1", None, None
             )?)?,
-            serde_json::json!({"microg": false, "adguard_ca": false, "adguard_proxy": false})
+            serde_json::json!({
+                "microg": false,
+                "adguard_ca": false,
+                "adguard_proxy": false,
+                "camera": true,
+                "mic": true
+            })
         );
         assert!(configure_profile(&root, "profile1", None, Some("true")).is_err());
         assert!(configure_profile(&root, "missing", None, None).is_err());
@@ -312,12 +321,26 @@ mod tests {
             configure_profile(&root, "profile1", Some("adguard_proxy"), Some("true"))?,
             "set profile1 adguard_proxy = true"
         );
+        assert_eq!(
+            configure_profile(&root, "profile1", Some("camera"), Some("false"))?,
+            "set profile1 camera = false"
+        );
+        assert_eq!(
+            configure_profile(&root, "profile1", Some("mic"), Some("false"))?,
+            "set profile1 mic = false"
+        );
         assert!(configure_profile(&root, "profile1", Some("unknown"), Some("true")).is_err());
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&configure_profile(
                 &root, "profile1", None, None
             )?)?,
-            serde_json::json!({"microg": true, "adguard_ca": true, "adguard_proxy": true})
+            serde_json::json!({
+                "microg": true,
+                "adguard_ca": true,
+                "adguard_proxy": true,
+                "camera": false,
+                "mic": false
+            })
         );
         fs::remove_dir_all(root)?;
         Ok(())

@@ -124,6 +124,8 @@ internal fun ProfileDetailScreen(
                 "microg" -> previous.copy(microg = newValue)
                 "adguard_ca" -> previous.copy(adguardCa = newValue)
                 "adguard_proxy" -> previous.copy(adguardProxy = newValue)
+                "camera" -> previous.copy(camera = newValue)
+                "mic" -> previous.copy(mic = newValue)
                 else -> previous
             }
         }
@@ -292,6 +294,30 @@ internal fun ProfileDetailScreen(
                             Switch(
                                 checked = cfg?.adguardProxy == true,
                                 onCheckedChange = { updateBoolConfig("adguard_proxy", it) },
+                                enabled = canEdit,
+                            )
+                        },
+                    )
+                    BasicComponent(
+                        title = stringResource(R.string.profile_detail_camera_title),
+                        summary = stringResource(R.string.profile_detail_camera_summary),
+                        enabled = canEdit,
+                        endActions = {
+                            Switch(
+                                checked = cfg?.camera ?: true,
+                                onCheckedChange = { updateBoolConfig("camera", it) },
+                                enabled = canEdit,
+                            )
+                        },
+                    )
+                    BasicComponent(
+                        title = stringResource(R.string.profile_detail_mic_title),
+                        summary = stringResource(R.string.profile_detail_mic_summary),
+                        enabled = canEdit,
+                        endActions = {
+                            Switch(
+                                checked = cfg?.mic ?: true,
+                                onCheckedChange = { updateBoolConfig("mic", it) },
                                 enabled = canEdit,
                             )
                         },

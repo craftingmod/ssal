@@ -91,6 +91,10 @@
     <string name="profile_detail_microg_summary">Enable microG services inside this Guest profile</string>
     <string name="profile_detail_adguard_ca_summary">Install AdGuard CA certificate in Guest</string>
     <string name="profile_detail_adguard_proxy_summary">Route Guest traffic through AdGuard HTTPS proxy</string>
+    <string name="profile_detail_camera_title">Camera</string>
+    <string name="profile_detail_camera_summary">Allow this Guest profile to access the host camera</string>
+    <string name="profile_detail_mic_title">Microphone</string>
+    <string name="profile_detail_mic_summary">Allow this Guest profile to access the host microphone</string>
     <string name="profile_detail_unsupported_section">Other Spec Sections</string>
     <string name="profile_detail_display_hardware">Display, Virtual Wi-Fi &amp; Hardware</string>
     <string name="engine_api_not_exposed">Not yet exposed by ssald</string>

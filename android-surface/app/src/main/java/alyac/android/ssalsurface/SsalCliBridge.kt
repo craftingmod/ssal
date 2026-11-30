@@ -58,6 +58,8 @@ internal data class ProfileConfig(
     val microg: Boolean = false,
     val adguardCa: Boolean = false,
     val adguardProxy: Boolean = false,
+    val camera: Boolean = true,
+    val mic: Boolean = true,
 )
 
 internal object SsalCliBridge {
@@ -171,6 +173,8 @@ internal object SsalCliBridge {
                 microg = json.optBoolean("microg", false),
                 adguardCa = json.optBoolean("adguard_ca", false),
                 adguardProxy = json.optBoolean("adguard_proxy", false),
+                camera = json.optBoolean("camera", true),
+                mic = json.optBoolean("mic", true),
             )
         }
     }

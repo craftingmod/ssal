@@ -21,4 +21,8 @@
     <string name="settings_theme_mode_system">시스템 설정</string>
     <string name="settings_theme_mode_light">밝게</string>
     <string name="settings_theme_mode_dark">어둡게</string>
+    <string name="profile_detail_camera_title">카메라</string>
+    <string name="profile_detail_camera_summary">이 게스트 프로필에서 호스트 카메라 사용을 허용합니다</string>
+    <string name="profile_detail_mic_title">마이크</string>
+    <string name="profile_detail_mic_summary">이 게스트 프로필에서 호스트 마이크 사용을 허용합니다</string>
 </resources>

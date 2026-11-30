@@ -1636,7 +1636,9 @@ pub(crate) fn verify(
     let mut property_service = None;
     let mut shell_environment = None;
     let mut input_relay = None;
-    let camera_enabled = system_server_graphics
+    let (profile_camera_enabled, profile_mic_enabled) = read_media_config(profile_dir)?;
+    let camera_enabled = profile_camera_enabled
+        && system_server_graphics
         && bin.join("ssal-virtual-audio").is_file()
         && !crate::guest::disabled("CAMERA")
         && root.join("run/ssal/ssal-virtual-camera").is_file()
@@ -2103,7 +2105,9 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                 )?;
                 let relay_app = surface.as_ref().map(|s| s.app.clone());
                 let host_root = Path::new(ssal::unix::ROOT);
-                if relay_app.is_some() || ssal::relay::mic_socket_path(host_root).exists() {
+                if profile_mic_enabled
+                    && (relay_app.is_some() || ssal::relay::mic_socket_path(host_root).exists())
+                {
                     match microphone::Relay::start(root, vaudio.pid(), relay_app.clone()) {
                         Ok(relay) => _microphone = Some(relay),
                         Err(err) => eprintln!("Guest microphone relay unavailable: {err}"),
@@ -3285,6 +3289,29 @@ fn start_statsd(root: &Path) -> io::Result<Service> {
     )
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn read_media_config(profile_dir: &Path) -> io::Result<(bool, bool)> {
+    #[derive(serde::Deserialize)]
+    struct MediaProfile {
+        #[serde(default = "default_true")]
+        camera: bool,
+        #[serde(default = "default_true")]
+        mic: bool,
+    }
+
+    let bytes = match fs::read(profile_dir.join("profile.json")) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((true, true)),
+        Err(err) => return Err(err),
+    };
+    let parsed: MediaProfile = serde_json::from_slice(&bytes)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    Ok((parsed.camera, parsed.mic))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3703,6 +3730,23 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         fs::remove_file(log)?;
+        Ok(())
+    }
+
+    #[test]
+    fn media_config_defaults_to_true_and_respects_false() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("ssal-media-cfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        assert_eq!(read_media_config(&dir)?, (true, true));
+        fs::write(dir.join("profile.json"), br#"{"version":3,"name":"p"}"#)?;
+        assert_eq!(read_media_config(&dir)?, (true, true));
+        fs::write(
+            dir.join("profile.json"),
+            br#"{"version":3,"name":"p","camera":false,"mic":false}"#,
+        )?;
+        assert_eq!(read_media_config(&dir)?, (false, false));
+        fs::remove_dir_all(&dir)?;
         Ok(())
     }
 }
