@@ -57,22 +57,11 @@ internal object GuestSessionNotifications {
         return CHANNEL
     }
 
-    private fun connectAction(context: Context, session: GuestSession, flags: Int): PendingIntent? {
-        val connect = GuestSessionService.connectIntent(context, session.id)
-        return PendingIntent.getForegroundService(context, 0, connect, PendingIntent.FLAG_IMMUTABLE or flags)
-    }
-
-    fun cancelConnect(context: Context, session: GuestSession) {
-        connectAction(context, session, PendingIntent.FLAG_NO_CREATE)?.cancel()
-    }
-
     fun build(
         context: Context,
         title: Int,
         microphoneActive: Boolean = false,
-        connect: GuestSession? = null,
-        ongoing: Boolean = connect == null,
-        proxy: GuestSession? = connect,
+        ongoing: Boolean = true,
         proxyRunning: Boolean = false,
         showStop: Boolean = false,
         contentText: String? = null,
@@ -92,15 +81,7 @@ internal object GuestSessionNotifications {
             .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
             .setOnlyAlertOnce(true)
             .setOngoing(ongoing)
-            .setAutoCancel(!ongoing && connect == null)
-        if (connect != null) {
-            notification.addAction(0, context.getString(R.string.guest_connect), connectAction(context, connect, 0))
-        }
-        if (proxy?.ready == true) {
-            val label = if (proxyRunning) R.string.guest_proxy_disable else R.string.guest_proxy_enable
-            notification.addAction(0, context.getString(label),
-                GuestSessionService.proxyAction(context, proxy.id, stop = proxyRunning))
-        }
+            .setAutoCancel(!ongoing)
         if (showStop) {
             notification.addAction(0, context.getString(R.string.guest_stop), GuestSessionService.stopAction(context))
         }
@@ -121,14 +102,18 @@ class GuestSessionReceiver : BroadcastReceiver() {
             GuestSession.save(context, next)
             val manager = context.getSystemService(NotificationManager::class.java)
             if (current != null && current.id != next?.id) {
-                GuestSessionNotifications.cancelConnect(context, current)
                 GuestSessionService.disconnect(current.id)
                 manager.cancel(GuestSessionNotifications.ID)
             }
             if (next != null) {
                 manager.cancel(GuestSessionNotifications.FAILURE_ID)
-                if (!GuestSessionService.updateSession(next) && manager.areNotificationsEnabled()) {
-                    manager.notify(GuestSessionNotifications.ID, GuestSessionNotifications.build(context, next.title, connect = next, showStop = true))
+                if (!GuestSessionService.updateSession(next)) {
+                    val started = runCatching {
+                        context.startForegroundService(GuestSessionService.connectIntent(context, next.id))
+                    }.isSuccess
+                    if (!started && manager.areNotificationsEnabled()) {
+                        manager.notify(GuestSessionNotifications.ID, GuestSessionNotifications.build(context, next.title, showStop = true))
+                    }
                 }
             } else if (event == GuestSessionEvent.FAILED && manager.areNotificationsEnabled()) {
                 GuestSessionService.disconnect(id)

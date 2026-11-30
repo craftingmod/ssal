@@ -150,6 +150,9 @@ class GuestSessionService : Service() {
                     lastError = null,
                 )
                 publishNotification()
+                if (latest?.ready == true) {
+                    maybeAutoEnableHttpsProxy()
+                }
             }
         }
     }
@@ -166,6 +169,46 @@ class GuestSessionService : Service() {
         )
         startUnifiedForeground(current.title)
         startDeviceBridges()
+        if (current.ready) {
+            maybeAutoEnableHttpsProxy()
+        }
+    }
+
+    private fun maybeAutoEnableHttpsProxy() {
+        val currentSession = guestSession ?: return
+        if (!currentSession.ready || !hasLocalNetworkPermission(this)) return
+        synchronized(lock) {
+            if (httpsProxy != null) return
+        }
+        executor.execute {
+            if (running !== this || guestSession?.id != currentSession.id) return@execute
+            if (!SsalCliBridge.waitForConnection(2_000L)) return@execute
+            val profile = _state.value.profile
+                ?: SsalCliBridge.queryStatus().getOrNull()?.runningProfile
+                ?: return@execute
+            val cfg = SsalCliBridge.queryProfileConfig(profile).getOrNull() ?: return@execute
+            if (!cfg.adguardProxy) return@execute
+
+            var started = false
+            synchronized(lock) {
+                if (running === this && guestSession?.id == currentSession.id && httpsProxy == null) {
+                    try {
+                        httpsProxy = GuestHttpsProxy()
+                        started = true
+                    } catch (e: IOException) {
+                        Log.w(TAG, "Cannot auto-start Guest HTTPS proxy", e)
+                    }
+                }
+            }
+            if (started) {
+                main.post {
+                    if (running === this && guestSession?.id == currentSession.id) {
+                        _state.value = _state.value.copy(profile = profile, proxyRunning = true)
+                        publishNotification()
+                    }
+                }
+            }
+        }
     }
 
     private fun handleEnableProxy(requestedId: String?, startId: Int) {
@@ -343,7 +386,6 @@ class GuestSessionService : Service() {
         context = this,
         title = titleRes,
         microphoneActive = microphoneActive,
-        proxy = guestSession,
         proxyRunning = _state.value.proxyRunning,
         showStop = _state.value.phase != GuestLifecyclePhase.STOPPING,
     )
@@ -453,6 +495,9 @@ class GuestSessionService : Service() {
                 lastError = null,
             )
             service.publishNotification()
+            if (session.ready) {
+                service.maybeAutoEnableHttpsProxy()
+            }
             return true
         }
     }

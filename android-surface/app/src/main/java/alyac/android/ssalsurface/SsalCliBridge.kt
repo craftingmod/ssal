@@ -32,6 +32,23 @@ internal data class CliResult(
         get() = listOf(stderr.trim(), stdout.trim()).firstOrNull { it.isNotEmpty() } ?: "exit=$code"
 }
 
+internal data class SsalImageInfo(
+    val name: String,
+    val path: String,
+)
+
+internal data class SsalStatus(
+    val runningProfile: String? = null,
+    val images: List<SsalImageInfo> = emptyList(),
+    val profiles: List<String> = emptyList(),
+)
+
+internal data class ProfileConfig(
+    val microg: Boolean = false,
+    val adguardCa: Boolean = false,
+    val adguardProxy: Boolean = false,
+)
+
 internal object SsalCliBridge {
     private const val TAG = "SsalCliBridge"
     private const val SOCKET_NAME = "ssal-cli.sock"
@@ -91,6 +108,104 @@ internal object SsalCliBridge {
                 stderr = "ssal-relayd not connected",
             )
         return conn.execute(args.toList(), timeoutMs)
+    }
+
+    fun queryStatus(): Result<SsalStatus> {
+        val result = execute("status", timeoutMs = 10_000L)
+        if (!result.ok) {
+            return Result.failure(IllegalStateException(result.summary))
+        }
+        return Result.success(parseStatus(result.stdout))
+    }
+
+    fun createProfile(imageName: String, profileName: String?): CliResult {
+        val trimmedProfile = profileName?.trim().orEmpty()
+        return if (trimmedProfile.isNotEmpty()) {
+            execute("create", imageName, trimmedProfile, timeoutMs = 20_000L)
+        } else {
+            execute("create", imageName, timeoutMs = 20_000L)
+        }
+    }
+
+    fun prepareProfile(profileName: String): CliResult =
+        execute("prepare", profileName, timeoutMs = 120_000L)
+
+    fun removeProfile(profileName: String): CliResult =
+        execute("remove", profileName, timeoutMs = 30_000L)
+
+    fun queryProfileConfig(profileName: String): Result<ProfileConfig> {
+        val microg = readConfigBool(profileName, "microg").getOrElse { return Result.failure(it) }
+        val adguardCa = readConfigBool(profileName, "adguard_ca").getOrElse { return Result.failure(it) }
+        val adguardProxy = readConfigBool(profileName, "adguard_proxy").getOrElse { return Result.failure(it) }
+        return Result.success(ProfileConfig(microg = microg, adguardCa = adguardCa, adguardProxy = adguardProxy))
+    }
+
+    private fun readConfigBool(profileName: String, key: String): Result<Boolean> {
+        val result = execute("config", profileName, key, timeoutMs = 10_000L)
+        if (!result.ok) {
+            return Result.failure(IllegalStateException(result.summary))
+        }
+        val text = result.stdout.trim()
+        val value = text.substringAfter('=', text).trim()
+        return Result.success(value == "true")
+    }
+
+    fun setProfileConfig(profileName: String, key: String, value: Boolean): CliResult =
+        execute("config", profileName, key, if (value) "true" else "false", timeoutMs = 10_000L)
+
+    fun doctor(profileName: String? = null): CliResult =
+        if (profileName.isNullOrBlank()) {
+            execute("doctor", timeoutMs = 15_000L)
+        } else {
+            execute("doctor", profileName, timeoutMs = 15_000L)
+        }
+
+    fun logs(): CliResult = execute("logs", timeoutMs = 15_000L)
+
+    fun logcatDump(): CliResult = execute("logcat", "-d", timeoutMs = 15_000L)
+
+    fun parseStatus(output: String): SsalStatus {
+        var runningProfile: String? = null
+        val images = mutableListOf<SsalImageInfo>()
+        val profiles = mutableListOf<String>()
+        var section: String? = null
+
+        for (rawLine in output.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            when {
+                line.startsWith("GUEST_RUNNING ") -> {
+                    val token = line.split(' ').firstOrNull { it.startsWith("profile=") }
+                    runningProfile = token?.removePrefix("profile=")?.takeIf { it.isNotEmpty() }
+                }
+                line == "images:" -> section = "images"
+                line == "profiles:" -> section = "profiles"
+                line.startsWith("last job:") -> section = null
+                section == "images" -> {
+                    if (line != "none") {
+                        val idx = line.indexOf(':')
+                        if (idx > 0) {
+                            images.add(
+                                SsalImageInfo(
+                                    name = line.substring(0, idx).trim(),
+                                    path = line.substring(idx + 1).trim(),
+                                ),
+                            )
+                        }
+                    }
+                }
+                section == "profiles" -> {
+                    if (line != "none") {
+                        profiles.add(line)
+                    }
+                }
+            }
+        }
+        return SsalStatus(
+            runningProfile = runningProfile,
+            images = images,
+            profiles = profiles,
+        )
     }
 
     private fun acceptLoop(socket: LocalSocket, listener: LocalServerSocket) {
