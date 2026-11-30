@@ -78,7 +78,7 @@ internal object GuestSessionNotifications {
         ongoing: Boolean = connect == null,
         proxy: GuestSession? = connect,
     ): Notification {
-        val open = Intent(context, MainActivity::class.java).apply {
+        val open = Intent(context, SurfaceActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val notification = NotificationCompat.Builder(context, channel(context))

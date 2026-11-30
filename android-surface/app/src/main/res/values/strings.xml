@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">SsalSurface</string>
+    <string name="app_name">Ssal</string>
     <string name="guest_session_channel">Guest OS session</string>
     <string name="guest_booting">Guest is starting</string>
     <string name="guest_running">Guest is running</string>
@@ -15,4 +15,13 @@
     <string name="presenter_disconnected">Display connection lost</string>
     <string name="presenter_waking">Waking display…</string>
     <string name="touch_latency_instructions">Drag across this screen to measure touch latency.</string>
+    <string name="manager_session_section">Guest OS</string>
+    <string name="manager_session_none">No active Guest OS session</string>
+    <string name="manager_open_surface">Open Guest Display</string>
+    <string name="manager_open_surface_summary">Launch the virtual display surface for the active Guest OS</string>
+    <string name="manager_setup_section">Environment</string>
+    <string name="manager_bootstrap_title">KernelSU WebUI Bootstrap</string>
+    <string name="manager_bootstrap_summary">Grant management access to Ssal from the KernelSU module WebUI</string>
+    <string name="manager_profiles_title">Profiles &amp; Images</string>
+    <string name="manager_profiles_summary">Manage Guest OS profiles and system images via ssald</string>
 </resources>
