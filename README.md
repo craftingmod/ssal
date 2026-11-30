@@ -158,20 +158,9 @@ ssal start <profile> --debug
 ## Limitation
 Only tested on `Lenovo Y702` with `ZYU 17.0.313`. No guaranteed to work for other devices.
 
-**Current implementation is still very early so only basic android features are working.**
+**Current implementation is still very early so some of android features are working.**
 
-### Working
-Basic android feauture
-
-* Boot animation
-* System Boot
-* Launcher
-* Calculator
-
-### Not Working
-**ELSE**
-
-Webview, Almost HAL, some settings, display brightness, etc
+Detailed information is on [FEAT.md](./FEAT.md).
 
 ## Milestone
 * 0.0.1: Initial boot success
