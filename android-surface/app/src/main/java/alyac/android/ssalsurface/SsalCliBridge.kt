@@ -13,9 +13,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileDescriptor
 import java.io.IOException
 import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -37,10 +37,19 @@ internal data class SsalImageInfo(
     val path: String,
 )
 
+internal data class SsalLastJob(
+    val id: String,
+    val operation: String,
+    val imageName: String?,
+    val status: String,
+    val message: String?,
+)
+
 internal data class SsalStatus(
     val runningProfile: String? = null,
     val images: List<SsalImageInfo> = emptyList(),
     val profiles: List<String> = emptyList(),
+    val lastJob: SsalLastJob? = null,
 )
 
 internal data class ProfileConfig(
@@ -96,7 +105,17 @@ internal object SsalCliBridge {
         return _connected.value
     }
 
-    fun execute(vararg args: String, timeoutMs: Long = 35_000L): CliResult {
+    fun execute(vararg args: String, timeoutMs: Long = 35_000L): CliResult =
+        executeInternal(args.toList(), fd = null, timeoutMs = timeoutMs)
+
+    fun executeWithFd(vararg args: String, fd: FileDescriptor, timeoutMs: Long = 35_000L): CliResult =
+        executeInternal(args.toList(), fd = fd, timeoutMs = timeoutMs)
+
+    private fun executeInternal(
+        args: List<String>,
+        fd: FileDescriptor?,
+        timeoutMs: Long,
+    ): CliResult {
         if (args.isEmpty()) {
             return CliResult(ok = false, code = 2, stdout = "", stderr = "no CLI arguments")
         }
@@ -107,7 +126,7 @@ internal object SsalCliBridge {
                 stdout = "",
                 stderr = "ssal-relayd not connected",
             )
-        return conn.execute(args.toList(), timeoutMs)
+        return conn.execute(args, fd, timeoutMs)
     }
 
     fun queryStatus(): Result<SsalStatus> {
@@ -117,6 +136,9 @@ internal object SsalCliBridge {
         }
         return Result.success(parseStatus(result.stdout))
     }
+
+    fun addImageFd(imageName: String, fd: FileDescriptor): CliResult =
+        executeWithFd("add-fd", imageName, fd = fd, timeoutMs = 20_000L)
 
     fun createProfile(imageName: String, profileName: String?): CliResult {
         val trimmedProfile = profileName?.trim().orEmpty()
@@ -166,6 +188,7 @@ internal object SsalCliBridge {
         var runningProfile: String? = null
         val images = mutableListOf<SsalImageInfo>()
         val profiles = mutableListOf<String>()
+        var lastJob: SsalLastJob? = null
         var section: String? = null
 
         for (rawLine in output.lineSequence()) {
@@ -178,7 +201,22 @@ internal object SsalCliBridge {
                 }
                 line == "images:" -> section = "images"
                 line == "profiles:" -> section = "profiles"
-                line.startsWith("last job:") -> section = null
+                line.startsWith("last job:") -> {
+                    section = null
+                    val rawJob = line.removePrefix("last job:").trim()
+                    if (rawJob.startsWith("{")) {
+                        lastJob = runCatching {
+                            val json = JSONObject(rawJob)
+                            SsalLastJob(
+                                id = json.optString("id", ""),
+                                operation = json.optString("operation", ""),
+                                imageName = json.optString("image_name", "").takeIf { it.isNotEmpty() },
+                                status = json.optString("status", ""),
+                                message = json.optString("message", "").takeIf { it.isNotEmpty() },
+                            )
+                        }.getOrNull()
+                    }
+                }
                 section == "images" -> {
                     if (line != "none") {
                         val idx = line.indexOf(':')
@@ -203,6 +241,7 @@ internal object SsalCliBridge {
             runningProfile = runningProfile,
             images = images,
             profiles = profiles,
+            lastJob = lastJob,
         )
     }
 
@@ -260,11 +299,10 @@ internal object SsalCliBridge {
     private class Connection(private val socket: LocalSocket) {
         private val writeLock = Any()
         private val pending = ConcurrentHashMap<String, PendingCall>()
-        private val writer = OutputStreamWriter(socket.outputStream, StandardCharsets.UTF_8)
         @Volatile
         private var closed = false
 
-        fun execute(args: List<String>, timeoutMs: Long): CliResult {
+        fun execute(args: List<String>, fd: FileDescriptor?, timeoutMs: Long): CliResult {
             if (closed) {
                 return CliResult(ok = false, code = -1, stdout = "", stderr = "ssal-relayd disconnected")
             }
@@ -272,16 +310,22 @@ internal object SsalCliBridge {
             val call = PendingCall()
             pending[id] = call
 
-            val payload = JSONObject().apply {
+            val payloadBytes = (JSONObject().apply {
                 put("id", id)
                 put("args", JSONArray(args))
-            }.toString() + "\n"
+            }.toString() + "\n").toByteArray(StandardCharsets.UTF_8)
 
             try {
                 synchronized(writeLock) {
                     if (closed) throw IOException("connection closed")
-                    writer.write(payload)
-                    writer.flush()
+                    if (fd != null) {
+                        socket.setFileDescriptorsForSend(arrayOf(fd))
+                    }
+                    socket.outputStream.write(payloadBytes)
+                    socket.outputStream.flush()
+                    if (fd != null) {
+                        socket.setFileDescriptorsForSend(null)
+                    }
                 }
             } catch (e: IOException) {
                 pending.remove(id)

@@ -5,10 +5,8 @@ use ssal::shell_transport as shell_client;
 
 #[cfg(unix)]
 fn main() {
-    use ssal::unix::{send, Response, ROOT};
-    use std::io::{self, BufRead, Write};
+    use std::io::{self, Write};
     use std::os::fd::AsRawFd;
-    use std::os::unix::net::UnixStream;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let action = match cli::parse(&args) {
@@ -34,27 +32,16 @@ fn main() {
                 return Ok(());
             }
             cli::Action::Relay(relay_args) => run_relay_command(&relay_args)?,
+            cli::Action::AddFd(request) => {
+                send_daemon_request(&request, Some(std::io::stdin().as_raw_fd()))?
+            }
             cli::Action::Request(request, path) => {
                 let file = path
                     .map(|path| {
                         std::fs::File::open(&path).map_err(|e| format!("cannot open '{path}': {e}"))
                     })
                     .transpose()?;
-                let mut stream = UnixStream::connect(format!("{ROOT}/run/ssald.sock"))
-                    .map_err(|e| format!("cannot connect to ssald: {e}"))?;
-                send(&mut stream, &request, file.as_ref().map(AsRawFd::as_raw_fd))?;
-                let mut stream = io::BufReader::new(stream);
-                let mut line = String::new();
-                stream.read_line(&mut line)?;
-                let response: Response = serde_json::from_str(&line)?;
-                if !response.ok {
-                    return Err(response.message.into());
-                }
-                if matches!(request.command.as_str(), "logcat" | "logcat-dump") {
-                    io::copy(&mut stream, &mut io::stdout().lock())?;
-                    return Ok(());
-                }
-                response.message
+                send_daemon_request(&request, file.as_ref().map(AsRawFd::as_raw_fd))?
             }
         };
         writeln!(io::stdout().lock(), "{output}")?;
@@ -70,6 +57,32 @@ fn main() {
         std::process::exit(1);
     }
 }
+#[cfg(unix)]
+fn send_daemon_request(
+    request: &ssal::unix::Request,
+    fd: Option<std::os::fd::RawFd>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    use ssal::unix::{send, Response, ROOT};
+    use std::io::{self, BufRead};
+    use std::os::unix::net::UnixStream;
+
+    let mut stream = UnixStream::connect(format!("{ROOT}/run/ssald.sock"))
+        .map_err(|e| format!("cannot connect to ssald: {e}"))?;
+    send(&mut stream, request, fd)?;
+    let mut stream = io::BufReader::new(stream);
+    let mut line = String::new();
+    stream.read_line(&mut line)?;
+    let response: Response = serde_json::from_str(&line)?;
+    if !response.ok {
+        return Err(response.message.into());
+    }
+    if matches!(request.command.as_str(), "logcat" | "logcat-dump") {
+        io::copy(&mut stream, &mut io::stdout().lock())?;
+        std::process::exit(0);
+    }
+    Ok(response.message)
+}
+
 #[cfg(unix)]
 fn run_relay_command(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
     use std::path::Path;

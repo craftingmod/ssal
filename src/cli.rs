@@ -29,6 +29,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "Copy and register a raw ext4 system image",
     ),
     (
+        "add-fd",
+        "IMAGE_NAME",
+        "Copy and register a raw ext4 system image from stdin",
+    ),
+    (
         "allow",
         "PACKAGE_NAME",
         "Allow a Host package UID for presenter socket access",
@@ -126,6 +131,7 @@ pub enum Action {
     Version,
     Probe,
     Relay(Vec<String>),
+    AddFd(Request),
     Request(Request, Option<String>),
 }
 
@@ -321,6 +327,11 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
             request.image_name = Some(operands[0].clone());
             path = Some(operands[1].clone());
         }
+        "add-fd" => {
+            request.command = "add".into();
+            request.image_name = Some(operands[0].clone());
+            return Ok(Action::AddFd(request));
+        }
         "create" | "switch" => {
             request.image_name = Some(operands[0].clone());
             request.profile_name = operands.get(1).cloned();
@@ -473,7 +484,7 @@ mod tests {
     fn existing_requests_and_internal_commands_are_preserved() {
         for (command, _, _) in COMMANDS
             .iter()
-            .filter(|c| !matches!(c.0, "probe" | "shell" | "exec" | "relay"))
+            .filter(|c| !matches!(c.0, "probe" | "shell" | "exec" | "relay" | "add-fd"))
         {
             let args = match *command {
                 "add" => vec![*command, "image", "/tmp/image.img"],
@@ -494,6 +505,13 @@ mod tests {
             parse_words(&["--lock-probe-child"]),
             Ok(Action::Probe)
         ));
+        let Action::AddFd(add_fd_req) = parse_words(&["add-fd", "lineage23"]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(add_fd_req.command, "add");
+        assert_eq!(add_fd_req.image_name.as_deref(), Some("lineage23"));
+        assert!(parse_words(&["add-fd"]).is_err());
+        assert!(parse_words(&["add-fd", "bad/name"]).is_err());
     }
 
     #[test]

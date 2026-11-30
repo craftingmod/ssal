@@ -100,6 +100,14 @@ private fun SsalManagerApp(
         }
     }
 
+    LaunchedEffect(relayConnected, status?.lastJob?.id, status?.lastJob?.status) {
+        val job = status?.lastJob
+        if (relayConnected && job?.operation == "add" && job.status == "running") {
+            kotlinx.coroutines.delay(1_000L)
+            refreshStatus()
+        }
+    }
+
     AdaptiveManagerShell(
         selected = selectedDestination,
         hasDetail = detailRoute != DetailRoute.None,

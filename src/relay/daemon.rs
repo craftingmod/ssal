@@ -3,7 +3,9 @@ use super::{camera_socket_path, control_socket_path, mic_socket_path};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
+#[cfg(test)]
+use std::io::{BufRead, BufReader};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -15,6 +17,7 @@ use std::thread;
 use std::time::Duration;
 
 const MAX_CLI_ARGS: usize = 64;
+const MAX_CLI_LINE_BYTES: usize = 64 * 1024;
 const MAX_CLI_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_SCM_FDS: usize = 8;
 const BRIDGE_BUF_BYTES: usize = 64 * 1024;
@@ -259,6 +262,14 @@ fn truncate_utf8(bytes: &[u8]) -> String {
 }
 
 pub fn execute_cli_args(ssal_bin: &Path, args: &[String]) -> CliResponse {
+    execute_cli_args_with_fd(ssal_bin, args, None)
+}
+
+pub fn execute_cli_args_with_fd(
+    ssal_bin: &Path,
+    args: &[String],
+    stdin_fd: Option<OwnedFd>,
+) -> CliResponse {
     if args.is_empty() || args.len() > MAX_CLI_ARGS {
         return CliResponse {
             id: None,
@@ -277,7 +288,23 @@ pub fn execute_cli_args(ssal_bin: &Path, args: &[String]) -> CliResponse {
             stderr: "arguments must not contain NUL bytes".into(),
         };
     }
-    match Command::new(ssal_bin).args(args).output() {
+    if stdin_fd.is_some() && args.first().map(String::as_str) != Some("add-fd") {
+        return CliResponse {
+            id: None,
+            ok: false,
+            code: 2,
+            stdout: String::new(),
+            stderr: "file descriptor is only supported for add-fd".into(),
+        };
+    }
+    let mut cmd = Command::new(ssal_bin);
+    cmd.args(args);
+    if let Some(fd) = stdin_fd {
+        cmd.stdin(std::process::Stdio::from(fd));
+    } else {
+        cmd.stdin(std::process::Stdio::null());
+    }
+    match cmd.output() {
         Ok(output) => CliResponse {
             id: None,
             ok: output.status.success(),
@@ -295,47 +322,74 @@ pub fn execute_cli_args(ssal_bin: &Path, args: &[String]) -> CliResponse {
     }
 }
 
+fn dispatch_cli_line(trimmed: &str, fds: Vec<OwnedFd>, ssal_bin: &Path) -> CliResponse {
+    let mut fds = fds;
+    if fds.len() > 1 {
+        let id = serde_json::from_str::<CliRequest>(trimmed)
+            .ok()
+            .and_then(|req| req.id);
+        return CliResponse {
+            id,
+            ok: false,
+            code: 2,
+            stdout: String::new(),
+            stderr: "expected at most one file descriptor".into(),
+        };
+    }
+    let fd = fds.pop();
+    match serde_json::from_str::<CliRequest>(trimmed) {
+        Ok(req) => {
+            let mut r = execute_cli_args_with_fd(ssal_bin, &req.args, fd);
+            r.id = req.id;
+            r
+        }
+        Err(err) => CliResponse {
+            id: None,
+            ok: false,
+            code: 2,
+            stdout: String::new(),
+            stderr: format!("invalid JSON request: {err}"),
+        },
+    }
+}
+
 fn handle_cli_connection(stream: UnixStream, ssal_bin: &Path, active: &AtomicBool) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let mut writer = match stream.try_clone() {
         Ok(w) => w,
         Err(_) => return,
     };
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
+    let mut buf = [0u8; 4096];
+    let mut pending_bytes = Vec::<u8>::new();
+    let mut pending_fds = Vec::<OwnedFd>::new();
     while active.load(Ordering::Relaxed) {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let mut resp = match serde_json::from_str::<CliRequest>(trimmed) {
-                    Ok(req) => {
-                        let mut r = execute_cli_args(ssal_bin, &req.args);
-                        r.id = req.id;
-                        r
-                    }
-                    Err(err) => CliResponse {
-                        id: None,
-                        ok: false,
-                        code: 2,
-                        stdout: String::new(),
-                        stderr: format!("invalid JSON request: {err}"),
-                    },
-                };
-                if resp.id.is_none() {
-                    // Preserve empty string vs missing id consistently.
-                    resp.id = None;
-                }
-                let Ok(mut payload) = serde_json::to_vec(&resp) else {
-                    break;
-                };
-                payload.push(b'\n');
-                if writer.write_all(&payload).is_err() {
-                    break;
+        while let Some(pos) = pending_bytes.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = pending_bytes.drain(..=pos).collect();
+            let line_fds: Vec<OwnedFd> = pending_fds.drain(..).collect();
+            let line = String::from_utf8_lossy(&line_bytes);
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let resp = dispatch_cli_line(trimmed, line_fds, ssal_bin);
+            let Ok(mut payload) = serde_json::to_vec(&resp) else {
+                return;
+            };
+            payload.push(b'\n');
+            if writer.write_all(&payload).is_err() {
+                return;
+            }
+        }
+        if pending_bytes.len() > MAX_CLI_LINE_BYTES {
+            break;
+        }
+        match recv_with_fds(stream.as_raw_fd(), &mut buf) {
+            Ok((0, _)) => break,
+            Ok((n, fds)) => {
+                pending_bytes.extend_from_slice(&buf[..n]);
+                pending_fds.extend(fds);
+                if pending_fds.len() > MAX_SCM_FDS {
+                    pending_fds.truncate(MAX_SCM_FDS);
                 }
             }
             Err(e)
@@ -631,5 +685,47 @@ mod tests {
         let nul = execute_cli_args(bin, &["bad\0arg".into()]);
         assert!(!nul.ok);
         assert_eq!(nul.code, 2);
+
+        let (pipe_r, _pipe_w) = os_pipe_pair();
+        let non_add_fd = execute_cli_args_with_fd(bin, &["status".into()], Some(pipe_r));
+        assert!(!non_add_fd.ok);
+        assert_eq!(non_add_fd.code, 2);
+        assert!(non_add_fd.stderr.contains("add-fd"));
+    }
+
+    #[test]
+    fn cli_connection_forwards_scm_rights_fd_to_add_fd() {
+        let dir = std::env::temp_dir().join(format!("ssal-relay-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("mock-ssal.sh");
+        fs::write(&bin, "#!/bin/sh\nexec cat\n").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (client, server) = UnixStream::pair().unwrap();
+        let active = Arc::new(AtomicBool::new(true));
+        let active_clone = Arc::clone(&active);
+        let bin_clone = bin.clone();
+        let handle = thread::spawn(move || handle_cli_connection(server, &bin_clone, &active_clone));
+
+        let (pipe_r, pipe_w) = os_pipe_pair();
+        let mut writer = fs::File::from(pipe_w);
+        writer.write_all(b"hello-fd").unwrap();
+        drop(writer);
+
+        let req = b"{\"id\":\"1\",\"args\":[\"add-fd\",\"my_image\"]}\n";
+        send_with_fds(client.as_raw_fd(), req, &[pipe_r]).unwrap();
+
+        let mut reader = BufReader::new(&client);
+        let mut resp_line = String::new();
+        reader.read_line(&mut resp_line).unwrap();
+        let resp: serde_json::Value = serde_json::from_str(&resp_line).unwrap();
+        assert_eq!(resp["id"], "1");
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["stdout"], "hello-fd");
+
+        active.store(false, Ordering::Relaxed);
+        drop(client);
+        handle.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 }
