@@ -1,3 +1,6 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -10,6 +13,30 @@ val releaseVersion = Regex("""(?m)^version[ \t]*=[ \t]*"(([0-9]{1,4})\.([0-9]{1,
 val (ssalVersion, major, minor, patch) = releaseVersion.destructured
 val ssalVersionCode = 1 + major.toLong() * 1_000_000 + minor.toInt() * 1_000 + patch.toInt()
 require(ssalVersionCode <= 2_100_000_000) { "Cargo.toml version exceeds the Android versionCode limit" }
+
+abstract class StageSsalModule : DefaultTask() {
+    @get:InputFiles
+    @get:SkipWhenEmpty
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val moduleZip: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val assetsDirectory: DirectoryProperty
+
+    @TaskAction
+    fun stage() {
+        val zip = moduleZip.get().asFile.toPath()
+        val assets = Files.createDirectories(assetsDirectory.get().asFile.toPath())
+        Files.copy(zip, assets.resolve(zip.fileName), StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val stageModule = tasks.register<StageSsalModule>("stage${variant.name.replaceFirstChar { it.uppercaseChar() }}SsalModule") {
+        moduleZip.set(rootProject.layout.projectDirectory.file("../out/ssal-module.zip"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(stageModule, StageSsalModule::assetsDirectory)
+}
 
 android {
     namespace = "alyac.android.ssalsurface"
