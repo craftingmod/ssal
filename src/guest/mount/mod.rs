@@ -224,6 +224,7 @@ pub(super) fn verify(
 ) -> io::Result<()> {
     let root = base.join("rootfs");
     let cache = base.join("apex-cache");
+    let adguard_ca = crate::guest::compat::adguard_ca::read_configured_ca(profile_dir)?;
     fs::create_dir(&root)?;
     let mut mounts = Mounts::new();
     let mut cgroups = crate::guest::cgroup::GuestCgroups::default();
@@ -524,6 +525,9 @@ pub(super) fn verify(
             true,
         )?;
         crate::guest::compat::patches::permission_controller(&mut mounts, &patch_dir, &root)?;
+        if let Some(ca) = adguard_ca.as_deref() {
+            crate::guest::compat::adguard_ca::install(&mut mounts, &root, ca)?;
+        }
         if let Some(plan) = &policy {
             let shell = guest_path(&root, "system/bin/sh")?;
             let shell_label = ssal::unix::image_context(&File::open(&shell)?)?;

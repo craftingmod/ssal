@@ -2363,10 +2363,12 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
             }
             let mut wifi_agent: Option<Service> = None;
             if start_system_server && bin.join("wifi-agent.jar").is_file() {
+                let adguard_proxy = crate::guest::compat::adguard_ca::proxy_enabled(profile_dir)?;
                 let mut wifi_env = vec![
                     ("BOOTCLASSPATH", classpaths.boot.as_str()),
                     ("SYSTEMSERVERCLASSPATH", classpaths.system_server.as_str()),
                     ("CLASSPATH", "/run/ssal/wifi-agent.jar"),
+                    ("SSAL_ADGUARD_PROXY", if adguard_proxy { "1" } else { "0" }),
                     (
                         "LD_LIBRARY_PATH",
                         "/run/ssal:/apex/com.android.adbd/lib64:/system/lib64:/apex/com.android.os.statsd/lib64:/apex/com.android.i18n/lib64",

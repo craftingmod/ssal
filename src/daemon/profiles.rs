@@ -56,6 +56,8 @@ pub(super) fn create_profile(
         let manifest = serde_json::json!({"version": 3, "name": name, "image_name": image_name, "image_id": id,
             "selinux_id": ssal::guest_policy::allocate_id(root)?,
             "mount_profile": crate::guest::concurrent::mount_profile::PROFILE_NAME,
+             "adguard_ca": false,
+             "adguard_proxy": false,
             "guest_lock_compat": ssal::guest_lock_compat::Config::default(),
             "guest_lock_compat_creation": {"version": 1, "userdata_state": "empty-at-creation", "application_phase": "before-first-service", "migration_allowed": false},
             "device": {"product_device": property("ro.product.device"), "product_model": property("ro.product.model"), "build_fingerprint": property("ro.build.fingerprint"), "configuration": null},
@@ -117,13 +119,13 @@ pub(super) fn configure_profile(
     let mut profile: serde_json::Value = serde_json::from_slice(&fs::read(&profile_path)?)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     match key {
-        "microg" => match value {
+        "microg" | "adguard_ca" | "adguard_proxy" => match value {
             None => {
                 let enabled = profile
-                    .get("microg")
+                    .get(key)
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
-                Ok(format!("{name} microg = {enabled}"))
+                Ok(format!("{name} {key} = {enabled}"))
             }
             Some(raw) => {
                 let enabled = match raw {
@@ -132,19 +134,19 @@ pub(super) fn configure_profile(
                     _ => {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidInput,
-                            "invalid boolean value for microg (expected true or false)",
+                            format!("invalid boolean value for {key} (expected true or false)"),
                         ));
                     }
                 };
-                profile["microg"] = serde_json::Value::Bool(enabled);
+                profile[key] = serde_json::Value::Bool(enabled);
                 atomic(&profile_path, &serde_json::to_vec_pretty(&profile)?)?;
                 File::open(&path)?.sync_all()?;
-                Ok(format!("set {name} microg = {enabled}"))
+                Ok(format!("set {name} {key} = {enabled}"))
             }
         },
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("unknown config key '{key}' (supported: microg)"),
+            format!("unknown config key '{key}' (supported: microg, adguard_ca, adguard_proxy)"),
         )),
     }
 }
@@ -256,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn configure_profile_reads_and_updates_microg() -> io::Result<()> {
+    fn configure_profile_reads_and_updates_booleans() -> io::Result<()> {
         let root = std::env::temp_dir().join(format!(
             "ssal-config-test-{}-{}",
             std::process::id(),
@@ -280,6 +282,22 @@ mod tests {
             "profile1 microg = true"
         );
         assert!(configure_profile(&root, "profile1", "microg", Some("yes")).is_err());
+        assert_eq!(
+            configure_profile(&root, "profile1", "adguard_ca", None)?,
+            "profile1 adguard_ca = false"
+        );
+        assert_eq!(
+            configure_profile(&root, "profile1", "adguard_ca", Some("true"))?,
+            "set profile1 adguard_ca = true"
+        );
+        assert_eq!(
+            configure_profile(&root, "profile1", "adguard_ca", None)?,
+            "profile1 adguard_ca = true"
+        );
+        assert_eq!(
+            configure_profile(&root, "profile1", "adguard_proxy", Some("true"))?,
+            "set profile1 adguard_proxy = true"
+        );
         assert!(configure_profile(&root, "profile1", "unknown", Some("true")).is_err());
         fs::remove_dir_all(root)?;
         Ok(())

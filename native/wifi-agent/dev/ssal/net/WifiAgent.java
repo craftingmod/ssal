@@ -16,8 +16,10 @@ import android.net.NetworkAgentConfig;
 import android.net.NetworkCapabilities;
 import android.net.NetworkProvider;
 import android.net.NetworkScore;
+import android.net.ProxyInfo;
 import android.net.RouteInfo;
 import android.net.TransportInfo;
+import android.net.Uri;
 import android.net.wifi.SupplicantState;
 import android.net.wifi.WifiConfiguration;
 import android.os.Binder;
@@ -29,11 +31,16 @@ import android.os.Parcelable;
 import android.os.RemoteException;
 
 import java.io.FileDescriptor;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintWriter;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
@@ -54,6 +61,57 @@ public final class WifiAgent {
     private static final int LINK_SPEED_MBPS = 866;
     private static final int FREQUENCY_MHZ = 5180;
     private static final int MAX_REGISTER_ATTEMPTS = 60;
+    private static final String ADGUARD_PAC =
+            "function FindProxyForURL(url, host) {\n"
+            + "  if (url.substring(0, 6) === 'https:') return 'PROXY 10.242.0.1:29397; DIRECT';\n"
+            + "  return 'DIRECT';\n"
+            + "}\n";
+
+    private static Uri startAdGuardPac(String guestAddress) throws IOException {
+        byte[] script = ADGUARD_PAC.getBytes(StandardCharsets.US_ASCII);
+        byte[] response = ("HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\n"
+                + "Connection: close\r\nContent-Length: " + script.length + "\r\n\r\n")
+                .getBytes(StandardCharsets.US_ASCII);
+        ServerSocket listener = new ServerSocket();
+        try {
+            listener.bind(new InetSocketAddress(guestAddress, 0));
+        } catch (IOException e) {
+            listener.close();
+            throw e;
+        }
+        Thread server = new Thread(() -> {
+            try (ServerSocket socket = listener) {
+                while (!socket.isClosed()) {
+                    try (Socket client = socket.accept()) {
+                        client.setSoTimeout(1000);
+                        if (readPacRequest(client.getInputStream())) {
+                            client.getOutputStream().write(response);
+                            client.getOutputStream().write(script);
+                        }
+                    } catch (IOException e) {
+                        System.err.println("GUEST_ADGUARD_PAC_REQUEST_ERR=" + e);
+                    }
+                }
+            } catch (IOException e) {
+                System.err.println("GUEST_ADGUARD_PAC_ERR=" + e);
+            }
+        }, "ssal-adguard-pac");
+        server.setDaemon(true);
+        server.start();
+        return Uri.parse("http://" + guestAddress + ":" + listener.getLocalPort() + "/proxy.pac");
+    }
+
+    private static boolean readPacRequest(InputStream input) throws IOException {
+        byte[] end = { '\r', '\n', '\r', '\n' };
+        int matched = 0;
+        for (int i = 0; i < 4096; i++) {
+            int next = input.read();
+            if (next == -1) return false;
+            matched = next == end[matched] ? matched + 1 : (next == '\r' ? 1 : 0);
+            if (matched == end.length) return true;
+        }
+        return false;
+    }
 
     private static final class SsalWifiNetworkAgent extends NetworkAgent {
         private final Context context;
@@ -666,6 +724,12 @@ public final class WifiAgent {
 
         NetworkCapabilities nc = buildCapabilities(wifiInfo);
         LinkProperties lp = buildLinkProperties(iface, ip, prefixLen, gateway);
+        if ("1".equals(System.getenv("SSAL_ADGUARD_PROXY"))) {
+            Uri pac = startAdGuardPac(ip);
+            LinkProperties.class.getMethod("setHttpProxy", ProxyInfo.class)
+                    .invoke(lp, ProxyInfo.buildPacProxy(pac));
+            System.out.println("GUEST_ADGUARD_PAC=" + pac);
+        }
         NetworkScore score = new NetworkScore.Builder()
                 .setLegacyInt(60)
                 .setTransportPrimary(true)
