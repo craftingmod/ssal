@@ -131,6 +131,21 @@ Wait until `Boot Completed` alert and open `SsalSurface` app.
 
 You can watch and interact Guest OS's screen in app.
 
+### AdGuard HTTPS proxy
+
+On the Host, use AdGuard's Automatic proxy mode and enable HTTPS filtering for
+SsalSurface. When the Guest session is ready, tap **Enable HTTPS proxy** in its
+SsalSurface notification and grant local network access if Android prompts for
+it. In the Guest, point a CONNECT-capable HTTPS client at
+`10.242.0.1:29397` and trust the Host AdGuard public CA in that client.
+
+```sh
+curl --proxy http://10.242.0.1:29397 https://example.com/
+```
+
+The proxy handles IPv4 TCP connections to port 443. The Guest session ending or
+the **Stop proxy** action closes the listener and active tunnels.
+
 ### Stop Guest OS (Unstable)
 
 ```sh

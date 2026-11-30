@@ -4,6 +4,11 @@
     <string name="guest_booting">Guest is starting</string>
     <string name="guest_running">Guest is running</string>
     <string name="guest_connect">Connect session</string>
+    <string name="guest_proxy_enable">Enable HTTPS proxy</string>
+    <string name="guest_proxy_disable">Stop proxy</string>
+    <string name="guest_proxy_running">Guest HTTPS proxy</string>
+    <string name="guest_proxy_address">Guest proxy address: %1$s</string>
+    <string name="guest_proxy_failed">Could not start the Guest HTTPS proxy</string>
     <string name="guest_ended">Guest session ended</string>
     <string name="guest_failed">Guest session ended unexpectedly</string>
     <string name="guest_microphone_active">Microphone in use</string>

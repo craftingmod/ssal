@@ -65,7 +65,7 @@ class MicrophoneService : Service() {
         microphoneActive = false
         val microphoneType = if (canRecord()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
         val cameraType = if (canUseCamera()) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
-        val initial = GuestSessionNotifications.build(this, current.title)
+        val initial = GuestSessionNotifications.build(this, current.title, proxy = current)
         var microphoneEnabled = microphoneType != 0
         var cameraEnabled = cameraType != 0
         try {
@@ -101,7 +101,8 @@ class MicrophoneService : Service() {
 
     private fun publishNotification() {
         val current = guestSession ?: return
-        notifications.notify(GuestSessionNotifications.ID, GuestSessionNotifications.build(this, current.title, microphoneActive))
+        notifications.notify(GuestSessionNotifications.ID,
+            GuestSessionNotifications.build(this, current.title, microphoneActive, proxy = current))
     }
 
     private fun setMicrophoneActive(socket: LocalSocket, active: Boolean) {

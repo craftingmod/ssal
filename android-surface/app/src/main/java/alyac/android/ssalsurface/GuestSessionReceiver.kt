@@ -51,6 +51,13 @@ internal object GuestSessionNotifications {
     const val STALE_ID = 1003
     private const val CHANNEL = "ssal_guest_session"
 
+    fun channel(context: Context): String {
+        context.getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(
+            CHANNEL, context.getString(R.string.guest_session_channel), NotificationManager.IMPORTANCE_LOW,
+        ))
+        return CHANNEL
+    }
+
     private fun connectAction(context: Context, session: GuestSession, flags: Int): PendingIntent? {
         val connect = Intent(context, MicrophoneService::class.java).apply {
             data = Uri.fromParts("ssal-session", session.id, null)
@@ -69,15 +76,12 @@ internal object GuestSessionNotifications {
         microphoneActive: Boolean = false,
         connect: GuestSession? = null,
         ongoing: Boolean = connect == null,
+        proxy: GuestSession? = connect,
     ): Notification {
-        val manager = context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(
-            CHANNEL, context.getString(R.string.guest_session_channel), NotificationManager.IMPORTANCE_LOW,
-        ))
         val open = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
-        val notification = NotificationCompat.Builder(context, CHANNEL)
+        val notification = NotificationCompat.Builder(context, channel(context))
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(context.getString(title))
             .setContentText(if (microphoneActive) context.getString(R.string.guest_microphone_active) else null)
@@ -87,6 +91,10 @@ internal object GuestSessionNotifications {
             .setAutoCancel(!ongoing && connect == null)
         if (connect != null) {
             notification.addAction(0, context.getString(R.string.guest_connect), connectAction(context, connect, 0))
+        }
+        if (proxy?.ready == true) {
+            notification.addAction(0, context.getString(R.string.guest_proxy_enable),
+                GuestHttpsProxyService.action(context, proxy.id))
         }
         return notification.build()
     }
@@ -107,6 +115,7 @@ class GuestSessionReceiver : BroadcastReceiver() {
             if (current != null && current.id != next?.id) {
                 GuestSessionNotifications.cancelConnect(context, current)
                 MicrophoneService.disconnect(current.id)
+                GuestHttpsProxyService.disconnect(current.id)
                 manager.cancel(GuestSessionNotifications.ID)
             }
             if (next != null) {
