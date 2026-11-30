@@ -1,3 +1,8 @@
 [workspace]
 members = ["apexservice", "binder-service", "bluetooth-manager", "fuse", "gatekeeper", "health", "keymint", "netd", "sensors", "system-suspend", "thermal", "vibrator", "virtual-camera", "virtual-composer", "vold"]
 resolver = "2"
+
+[workspace.dependencies]
+rsbinder = { git = "https://github.com/hiking90/rsbinder", branch = "master", default-features = false, features = ["android_14_plus"] }
+rsbinder-aidl = { git = "https://github.com/hiking90/rsbinder", branch = "master" }
+rsbinder-fmq = { git = "https://github.com/hiking90/rsbinder", branch = "master" }

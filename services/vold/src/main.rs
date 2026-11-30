@@ -118,8 +118,8 @@ fn invoke_mount_callback(
     let mut req = tr
         .prepare_request("android.os.IVoldMountCallback")
         .map_err(|e| format!("prepare_request: {e:?}"))?;
-    req.write_raw_fd(fuse_fd)
-        .map_err(|e| format!("write_raw_fd: {e:?}"))?;
+    req.write_fd(fuse_fd)
+        .map_err(|e| format!("write_fd: {e:?}"))?;
     req.write(&path)
         .map_err(|e| format!("write path: {e:?}"))?;
     req.write(&internal_path)

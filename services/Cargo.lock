@@ -914,7 +914,7 @@ dependencies = [
 [[package]]
 name = "rsbinder"
 version = "0.14.0"
-source = "git+https://github.com/craftingmod/rsbinder?branch=feat%2Fparcel-raw_fd#8e6f67f73ec419f7c59a96e67afcf2d6e266d90c"
+source = "git+https://github.com/hiking90/rsbinder?branch=master#1bda70e995507cc2266308f33622799d6329f156"
 dependencies = [
  "libc",
  "log",
@@ -929,7 +929,7 @@ dependencies = [
 [[package]]
 name = "rsbinder-aidl"
 version = "0.14.0"
-source = "git+https://github.com/craftingmod/rsbinder?branch=feat%2Fparcel-raw_fd#8e6f67f73ec419f7c59a96e67afcf2d6e266d90c"
+source = "git+https://github.com/hiking90/rsbinder?branch=master#1bda70e995507cc2266308f33622799d6329f156"
 dependencies = [
  "miette",
  "pest",
@@ -942,7 +942,7 @@ dependencies = [
 [[package]]
 name = "rsbinder-fmq"
 version = "0.14.0"
-source = "git+https://github.com/craftingmod/rsbinder?branch=feat%2Fparcel-raw_fd#8e6f67f73ec419f7c59a96e67afcf2d6e266d90c"
+source = "git+https://github.com/hiking90/rsbinder?branch=master#1bda70e995507cc2266308f33622799d6329f156"
 dependencies = [
  "libc",
  "log",
