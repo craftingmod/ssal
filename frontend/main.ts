@@ -62,7 +62,7 @@ function renderSelection() {
 async function refreshSelection() {
   selection = JSON.parse(await exec(cli + " surface-admin selection")) as ManagerSelection
   adminStatus.textContent = {
-    registered: "이 앱에 SSAL 릴레이 연결이 허용됩니다.",
+    registered: "이 앱에 SSAL 릴레이와 화면 연결이 허용됩니다.",
     unregistered: "등록된 관리자 앱이 없습니다.",
     "registration-stale": "등록된 앱을 확인할 수 없습니다. 앱을 다시 선택해 주세요.",
   }[selection.state]
@@ -93,20 +93,10 @@ async function updateSelection(action: "status" | "grant" | "revoke", packageNam
   try {
     if (action === "grant" && packageName && validPackageName(packageName)) {
       await exec(cli + " surface-admin grant " + packageName)
-      selection = { state: "registered", package_name: packageName }
-      try {
-        await exec(cli + " allow " + packageName)
-      } catch (error) {
-        adminStatus.textContent = "관리자 앱은 등록됐지만 화면 연결 허용에 실패했습니다. 같은 앱을 다시 선택해 주세요.\n" + error
-        return
-      }
     } else if (action === "revoke") {
       await exec(cli + " surface-admin revoke")
     }
     await refreshSelection()
-    if (action === "grant" && selection?.state === "registered" && selection.package_name === packageName) {
-      adminStatus.textContent = "이 앱에 SSAL 릴레이와 화면 연결이 허용됩니다."
-    }
   } catch (error) {
     adminStatus.textContent = "관리자 앱 설정 " + (action === "status" ? "조회" : "저장") + " 실패\n" + error
   } finally {

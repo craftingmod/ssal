@@ -1,4 +1,5 @@
-use ssal::relay::allowlist::{installed_identity, read_manager, valid_package_name, MANAGER_FILE};
+use super::presenter_relay::{self, RelayHandle};
+use ssal::relay::allowlist::{MANAGER_FILE, installed_identity, read_manager, valid_package_name};
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -9,6 +10,7 @@ static REGISTRATION: Mutex<()> = Mutex::new(());
 
 pub(super) fn registration(
     root: &Path,
+    relay: &RelayHandle,
     action: Option<&str>,
     package: Option<&str>,
 ) -> io::Result<String> {
@@ -23,13 +25,18 @@ pub(super) fn registration(
                     "invalid Host package name",
                 ));
             }
-            let (identity, _) = installed_identity(package)?.ok_or_else(|| {
+            let (identity, uid) = installed_identity(package)?.ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
                     format!("{package} is not installed with an exclusive app UID for Host user 0"),
                 )
             })?;
+            let packages = fs::read_to_string("/data/system/packages.list")?;
+            let app = presenter_relay::parse_packages_list(&packages, package)
+                .filter(|app| app.uid == uid)
+                .ok_or_else(|| io::Error::other("Host package changed during registration"))?;
             super::atomic(&path, &serde_json::to_vec(&identity)?)?;
+            presenter_relay::set_manager(relay, Some(app));
             Ok("registered".into())
         }
         (Some("revoke"), package) => {
@@ -39,7 +46,10 @@ pub(super) fn registration(
                 }
             }
             match fs::remove_file(&path) {
-                Ok(()) => File::open(root)?.sync_all()?,
+                Ok(()) => {
+                    presenter_relay::set_manager(relay, None);
+                    File::open(root)?.sync_all()?;
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                 Err(error) => return Err(error),
             }
@@ -82,6 +92,7 @@ mod tests {
 
     #[test]
     fn selection_replaces_the_manager_and_revokes_only_the_requested_package() -> io::Result<()> {
+        let relay = RelayHandle::default();
         let root = std::env::temp_dir().join(format!("ssal-manager-test-{}", std::process::id()));
         fs::create_dir(&root)?;
         let path = root.join(MANAGER_FILE);
@@ -99,12 +110,12 @@ mod tests {
             super::super::atomic(&path, &serde_json::to_vec(&identity)?)?;
         }
         assert_eq!(
-            registration(&root, Some("revoke"), Some("com.example.old"))?,
+            registration(&root, &relay, Some("revoke"), Some("com.example.old"))?,
             "unchanged"
         );
         assert_eq!(read_manager(&root)?.unwrap().package_id, "com.example.new");
         assert_eq!(
-            registration(&root, Some("revoke"), Some("com.example.new"))?,
+            registration(&root, &relay, Some("revoke"), Some("com.example.new"))?,
             "unregistered"
         );
         assert!(read_manager(&root)?.is_none());

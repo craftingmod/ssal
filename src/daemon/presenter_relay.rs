@@ -27,9 +27,27 @@ pub(crate) struct AllowedApp {
     pub socket_path: String,
 }
 
-#[derive(Clone)]
+#[derive(Default)]
+struct AllowedApps {
+    manager: Option<AllowedApp>,
+    explicit: Vec<AllowedApp>,
+}
+
+impl AllowedApps {
+    fn iter(&self) -> impl Iterator<Item = &AllowedApp> {
+        self.manager
+            .iter()
+            .chain(self.explicit.iter().filter(|app| {
+                self.manager
+                    .as_ref()
+                    .is_none_or(|manager| manager.package_name != app.package_name)
+            }))
+    }
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct RelayHandle {
-    allowlist: Arc<Mutex<Vec<AllowedApp>>>,
+    allowlist: Arc<Mutex<AllowedApps>>,
     composer_fd: Arc<Mutex<Option<Arc<OwnedFd>>>>,
     input_fd: Arc<Mutex<Option<Arc<OwnedFd>>>>,
     app_fd: Arc<Mutex<Option<Arc<OwnedFd>>>>,
@@ -114,14 +132,16 @@ pub(crate) fn allow_package(
         )
     })?;
 
-    let mut list = relay.allowlist.lock().unwrap();
+    let mut allowed = relay.allowlist.lock().unwrap();
+    let mut list = allowed.explicit.clone();
     if let Some(existing) = list.iter_mut().find(|a| a.package_name == package_name) {
         *existing = app.clone();
     } else {
         list.push(app.clone());
     }
-    let json = serde_json::to_vec_pretty(&*list).map_err(io::Error::other)?;
+    let json = serde_json::to_vec_pretty(&list).map_err(io::Error::other)?;
     super::atomic(&root.join(PRESENTER_ALLOW_FILE), &json)?;
+    allowed.explicit = list;
 
     Ok(format!(
         "allowed {} uid={} socket={}",
@@ -130,7 +150,15 @@ pub(crate) fn allow_package(
 }
 
 pub(super) fn allowed_apps(relay: &RelayHandle) -> Vec<AllowedApp> {
-    relay.allowlist.lock().unwrap().clone()
+    relay.allowlist.lock().unwrap().iter().cloned().collect()
+}
+
+pub(super) fn set_manager(relay: &RelayHandle, manager: Option<AllowedApp>) {
+    let mut allowed = relay.allowlist.lock().unwrap();
+    if allowed.manager != manager {
+        allowed.manager = manager;
+        reset_app(&mut relay.app_fd.lock().unwrap());
+    }
 }
 
 fn reset_app(app: &mut Option<Arc<OwnedFd>>) {
@@ -197,18 +225,23 @@ pub(crate) fn register_input(
 }
 
 pub(crate) fn start(root: &Path) -> RelayHandle {
-    let initial = load_allowlist(root);
+    let manager = ssal::relay::allowlist::load_manager(root).map(|app| AllowedApp {
+        package_name: app.package_name,
+        uid: app.uid,
+        socket_path: format!("{}/cache/ssal-presenter.sock", app.data_dir),
+    });
     let display_path = root.join(PRESENTER_DISPLAY_FILE);
     let display = fs::read(&display_path)
         .ok()
         .as_deref()
         .and_then(display_packet);
     let handle = RelayHandle {
-        allowlist: Arc::new(Mutex::new(initial)),
-        composer_fd: Arc::new(Mutex::new(None)),
-        input_fd: Arc::new(Mutex::new(None)),
-        app_fd: Arc::new(Mutex::new(None)),
+        allowlist: Arc::new(Mutex::new(AllowedApps {
+            manager,
+            explicit: load_allowlist(root),
+        })),
         display: Arc::new(Mutex::new(display)),
+        ..RelayHandle::default()
     };
     let connector_handle = handle.clone();
     std::thread::Builder::new()
@@ -312,7 +345,7 @@ fn app_connector_loop(relay: RelayHandle) {
             }
         }
 
-        let snapshot = relay.allowlist.lock().unwrap().clone();
+        let snapshot = allowed_apps(&relay);
         if snapshot.is_empty() {
             std::thread::sleep(Duration::from_millis(500));
             continue;
@@ -331,6 +364,10 @@ fn app_connector_loop(relay: RelayHandle) {
                     "ssald_presenter_relay_uid_mismatch pkg={} expected={} actual={}",
                     app.package_name, app.uid, uid
                 );
+                continue;
+            }
+            let allowed = relay.allowlist.lock().unwrap();
+            if !allowed.iter().any(|current| current == &app) {
                 continue;
             }
             let composer = relay.composer_fd.lock().unwrap();
@@ -818,6 +855,25 @@ mod tests {
         assert!(!valid_package_name("trailing.dot."));
         assert!(!valid_package_name("a..b"));
         assert!(!valid_package_name("a/b.c"));
+    }
+
+    #[test]
+    fn manager_takes_priority_over_old_explicit_entry() {
+        let mut allowed = AllowedApps::default();
+        let old = parse_packages_list(
+            "alyac.android.ssal 10058 1 /data/user/0/alyac.android.ssal",
+            "alyac.android.ssal",
+        )
+        .unwrap();
+        let manager = AllowedApp {
+            uid: 10059,
+            ..old.clone()
+        };
+        allowed.explicit.push(old.clone());
+        allowed.manager = Some(manager.clone());
+        assert_eq!(allowed.iter().collect::<Vec<_>>(), vec![&manager]);
+        allowed.manager = None;
+        assert_eq!(allowed.iter().collect::<Vec<_>>(), vec![&old]);
     }
 
     #[test]
