@@ -35,7 +35,9 @@ fn main() {
             cli::Action::AddFd(request) => {
                 send_daemon_request(&request, Some(std::io::stdin().as_raw_fd()))?
             }
-            cli::Action::Request(request, path) => {
+            cli::Action::Request(mut request, path) => {
+                request.from_app_relay = request.command == "start"
+                    && std::env::var(ssal::ipc::APP_RELAY_ENV).as_deref() == Ok("1");
                 let file = path
                     .map(|path| {
                         std::fs::File::open(&path).map_err(|e| format!("cannot open '{path}': {e}"))

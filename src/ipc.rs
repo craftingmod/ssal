@@ -4,6 +4,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
 pub const VERSION: u32 = 3;
+pub const APP_RELAY_ENV: &str = "SSAL_APP_RELAY";
 #[derive(Serialize, Deserialize)]
 pub struct Request {
     pub version: u32,
@@ -22,6 +23,8 @@ pub struct Request {
     pub audit: bool,
     #[serde(default)]
     pub debug: bool,
+    #[serde(default)]
+    pub from_app_relay: bool,
     #[serde(default)]
     pub config_key: Option<String>,
     #[serde(default)]

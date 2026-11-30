@@ -310,7 +310,7 @@ pub fn execute_cli_args_with_fd(
         };
     }
     let mut cmd = Command::new(ssal_bin);
-    cmd.args(args);
+    cmd.args(args).env(crate::ipc::APP_RELAY_ENV, "1");
     if let Some(fd) = stdin_fd {
         cmd.stdin(std::process::Stdio::from(fd));
     } else {

@@ -341,6 +341,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
         permissive,
         audit,
         debug,
+        from_app_relay: false,
         config_key: None,
         config_value: None,
     };
@@ -384,6 +385,7 @@ fn empty_request(command: &str) -> Request {
         permissive: false,
         audit: false,
         debug: false,
+        from_app_relay: false,
         config_key: None,
         config_value: None,
     }

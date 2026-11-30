@@ -10,6 +10,8 @@ use std::process::Command;
 pub(super) const WORKER_ENV: &str = "SSAL_SURFACE_SESSION";
 const RECEIVER: &str = "alyac.android.ssalsurface.GuestSessionReceiver";
 const ACTION_PREFIX: &str = "alyac.android.ssalsurface.GUEST_SESSION_";
+const SERVICE: &str = "alyac.android.ssalsurface.GuestSessionService";
+const CONNECT_ACTION: &str = "alyac.android.ssalsurface.action.CONNECT_SESSION";
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Session {
@@ -18,7 +20,11 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(super) fn start(relay: &RelayHandle, id: &str) -> io::Result<Option<Self>> {
+    pub(super) fn start(
+        relay: &RelayHandle,
+        id: &str,
+        start_foreground_service: bool,
+    ) -> io::Result<Option<Self>> {
         let allowed = presenter_relay::allowed_apps(relay);
         if allowed.is_empty() {
             return Ok(None);
@@ -30,7 +36,7 @@ impl Session {
             .filter_map(|entry| installed_app(entry, &packages))
         {
             let session = Self { app, id: id.into() };
-            match session.send("START", None) {
+            match session.send("START", None, start_foreground_service) {
                 Ok(()) => return Ok(Some(session)),
                 Err(error) => failure = Some(error),
             }
@@ -46,14 +52,14 @@ impl Session {
     }
 
     pub(crate) fn ready(&self) -> io::Result<()> {
-        self.send("READY", Some(&File::open("/proc/1/ns/mnt")?))
+        self.send("READY", Some(&File::open("/proc/1/ns/mnt")?), false)
     }
 
     pub(super) fn finish(&self, success: bool) -> io::Result<()> {
-        self.send(if success { "STOP" } else { "FAILED" }, None)
+        self.send(if success { "STOP" } else { "FAILED" }, None, false)
     }
 
-    fn command(&self, phase: &str) -> Command {
+    fn command(&self, phase: &str, start_foreground_service: bool) -> Command {
         let mut command = Command::new("/system/bin/cmd");
         command.args([
             "activity",
@@ -68,11 +74,53 @@ impl Session {
             "session",
             &self.id,
         ]);
+        if start_foreground_service {
+            command.args(["--ez", "daemon_starts_service", "true"]);
+        }
         command
     }
 
-    fn send(&self, phase: &str, host_namespace: Option<&File>) -> io::Result<()> {
-        let mut command = self.command(phase);
+    fn service_command(&self) -> Command {
+        let mut command = Command::new("/system/bin/cmd");
+        command.args([
+            "activity",
+            "start-foreground-service",
+            "--user",
+            "0",
+            "-n",
+            &format!("{}/{SERVICE}", self.app.package_name),
+            "-a",
+            CONNECT_ACTION,
+            "-d",
+            &format!("ssal-session:{}", self.id),
+            "--es",
+            "session",
+            &self.id,
+        ]);
+        command
+    }
+
+    pub(super) fn start_foreground_service(&self) -> io::Result<()> {
+        let output = self.service_command().output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "{} ({}): {} {}",
+                self.app.package_name,
+                output.status,
+                String::from_utf8_lossy(&output.stdout).trim(),
+                String::from_utf8_lossy(&output.stderr).trim(),
+            )));
+        }
+        Ok(())
+    }
+
+    fn send(
+        &self,
+        phase: &str,
+        host_namespace: Option<&File>,
+        start_foreground_service: bool,
+    ) -> io::Result<()> {
+        let mut command = self.command(phase, start_foreground_service);
         if let Some(namespace) = host_namespace {
             let fd = namespace.as_raw_fd();
             unsafe {
@@ -132,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn every_phase_notifies_the_allowed_receiver_without_starting_a_service() {
+    fn surface_commands_target_the_allowed_app_and_session() {
         let session = Session {
             app: AllowedApp {
                 package_name: "org.example.surface".into(),
@@ -142,7 +190,7 @@ mod tests {
             id: "guest-test".into(),
         };
         for phase in ["START", "READY", "STOP", "FAILED"] {
-            let command = session.command(phase);
+            let command = session.command(phase, false);
             let args: Vec<_> = command.get_args().collect();
             assert_eq!(args[1], "broadcast");
             assert_eq!(
@@ -151,7 +199,29 @@ mod tests {
             );
             assert_eq!(args[7], format!("{ACTION_PREFIX}{phase}").as_str());
             assert_eq!(args[10], "guest-test");
+            assert_eq!(args.len(), 11);
         }
+        let start = session.command("START", true);
+        assert!(start
+            .get_args()
+            .skip(11)
+            .eq(["--ez", "daemon_starts_service", "true"]));
+        let service = session.service_command();
+        assert!(service.get_args().eq([
+            "activity",
+            "start-foreground-service",
+            "--user",
+            "0",
+            "-n",
+            "org.example.surface/alyac.android.ssalsurface.GuestSessionService",
+            "-a",
+            CONNECT_ACTION,
+            "-d",
+            "ssal-session:guest-test",
+            "--es",
+            "session",
+            "guest-test",
+        ]));
     }
 
     #[test]

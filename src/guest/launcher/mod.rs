@@ -240,6 +240,7 @@ fn spawn_input_accept_relay(listener: OwnedFd) -> Option<InputRelay> {
                     permissive: false,
                     audit: false,
                     debug: false,
+                    from_app_relay: false,
                     config_key: None,
                     config_value: None,
                 };

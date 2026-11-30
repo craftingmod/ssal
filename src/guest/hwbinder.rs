@@ -131,6 +131,7 @@ fn register_presenter_pair() -> Option<OwnedFd> {
         permissive: false,
         audit: false,
         debug: false,
+        from_app_relay: false,
         config_key: None,
         config_value: None,
     };

@@ -182,7 +182,14 @@ fn handle(
             if *guard {
                 return reply(&mut stream, false, "another operation is running");
             }
-            let result = start_session(&root, name, req.debug, &active_guest, &relay);
+            let result = start_session(
+                &root,
+                name,
+                req.debug,
+                !req.from_app_relay,
+                &active_guest,
+                &relay,
+            );
             drop(guard);
             match result {
                 Ok(message) => {
@@ -593,6 +600,7 @@ fn start_session(
     root: &Path,
     name: &str,
     debug: bool,
+    start_foreground_service: bool,
     active_guest: &ActiveGuest,
     relay: &super::presenter_relay::RelayHandle,
 ) -> io::Result<String> {
@@ -648,7 +656,8 @@ fn start_session(
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
     worker.env_remove(super::surface::WORKER_ENV);
-    let surface = match super::surface::Session::start(relay, &session_id) {
+    let surface = match super::surface::Session::start(relay, &session_id, start_foreground_service)
+    {
         Ok(surface) => surface,
         Err(error) => {
             log(root, &format!("Surface session start notification failed: {error}"));
@@ -656,6 +665,14 @@ fn start_session(
         }
     };
     if let Some(surface) = &surface {
+        if start_foreground_service {
+            if let Err(error) = surface.start_foreground_service() {
+                log(
+                    root,
+                    &format!("Surface foreground service start failed: {error}"),
+                );
+            }
+        }
         match serde_json::to_string(surface) {
             Ok(session) => {
                 worker.env(super::surface::WORKER_ENV, session);
