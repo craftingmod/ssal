@@ -47,9 +47,12 @@ internal fun ImageDetailScreen(
                         summary = image.path,
                     )
                     BasicComponent(
-                        title = stringResource(R.string.images_detail_metadata),
-                        summary = stringResource(R.string.engine_api_not_exposed),
-                        enabled = false,
+                        title = stringResource(R.string.images_detail_version),
+                        summary = image.androidVersion ?: stringResource(R.string.images_detail_unknown),
+                    )
+                    BasicComponent(
+                        title = stringResource(R.string.images_detail_hash),
+                        summary = image.sha256 ?: stringResource(R.string.images_detail_unknown),
                     )
                 }
             }

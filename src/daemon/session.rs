@@ -28,7 +28,7 @@ struct RunningGuest {
 }
 
 impl RunningGuest {
-    fn status_line(&self) -> Option<String> {
+    fn status_json(&self) -> Option<serde_json::Value> {
         let state = guest_boot_state(&self.session_dir);
         let mut worker = libc::pollfd {
             fd: self.pidfd.as_raw_fd(),
@@ -39,12 +39,12 @@ impl RunningGuest {
         if unsafe { libc::poll(&mut worker, 1, 0) } > 0 {
             return None;
         }
-        Some(format!(
-            "\nGUEST_RUNNING profile={} pid={} log={} state={state}",
-            self.profile,
-            self.pid,
-            self.log_path.display(),
-        ))
+        Some(serde_json::json!({
+            "profile": self.profile,
+            "pid": self.pid,
+            "log": self.log_path.display().to_string(),
+            "state": state,
+        }))
     }
 }
 
@@ -138,16 +138,24 @@ fn handle(
             Ok(())
         }
         "status" => {
-            let job = fs::read_to_string(root.join("state/last-job.json")).unwrap_or_else(|_| "none".into());
+            let last_job = fs::read_to_string(root.join("state/last-job.json"))
+                .ok()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
             let images = super::images::image_list(&root)?;
             let profiles = super::profiles::profile_list(&root)?;
             let guest = active_guest
                 .lock()
                 .unwrap()
                 .as_ref()
-                .and_then(RunningGuest::status_line)
-                .unwrap_or_default();
-            reply(&mut stream, true, format!("HOST_ACTIVE{guest}\nimages:\n{images}\nprofiles:\n{profiles}\nlast job: {job}"))
+                .and_then(RunningGuest::status_json);
+            let payload = serde_json::json!({
+                "host_active": true,
+                "guest": guest,
+                "images": images,
+                "profiles": profiles,
+                "last_job": last_job,
+            });
+            reply(&mut stream, true, serde_json::to_string_pretty(&payload)?)
         }
         "doctor" if req.profile_name.is_some() => {
             match crate::guest::prepare::check(&root, req.profile_name.as_deref().unwrap()) {

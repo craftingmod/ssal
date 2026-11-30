@@ -35,6 +35,8 @@ internal data class CliResult(
 internal data class SsalImageInfo(
     val name: String,
     val path: String,
+    val androidVersion: String? = null,
+    val sha256: String? = null,
 )
 
 internal data class SsalLastJob(
@@ -184,59 +186,52 @@ internal object SsalCliBridge {
 
     fun logcatDump(): CliResult = execute("logcat", "-d", timeoutMs = 15_000L)
 
-    fun parseStatus(output: String): SsalStatus {
-        var runningProfile: String? = null
-        val images = mutableListOf<SsalImageInfo>()
-        val profiles = mutableListOf<String>()
-        var lastJob: SsalLastJob? = null
-        var section: String? = null
+    private fun JSONObject.optNonBlankString(key: String): String? =
+        if (isNull(key)) null else optString(key, "").takeIf { it.isNotBlank() }
 
-        for (rawLine in output.lineSequence()) {
-            val line = rawLine.trim()
-            if (line.isEmpty()) continue
-            when {
-                line.startsWith("GUEST_RUNNING ") -> {
-                    val token = line.split(' ').firstOrNull { it.startsWith("profile=") }
-                    runningProfile = token?.removePrefix("profile=")?.takeIf { it.isNotEmpty() }
-                }
-                line == "images:" -> section = "images"
-                line == "profiles:" -> section = "profiles"
-                line.startsWith("last job:") -> {
-                    section = null
-                    val rawJob = line.removePrefix("last job:").trim()
-                    if (rawJob.startsWith("{")) {
-                        lastJob = runCatching {
-                            val json = JSONObject(rawJob)
-                            SsalLastJob(
-                                id = json.optString("id", ""),
-                                operation = json.optString("operation", ""),
-                                imageName = json.optString("image_name", "").takeIf { it.isNotEmpty() },
-                                status = json.optString("status", ""),
-                                message = json.optString("message", "").takeIf { it.isNotEmpty() },
-                            )
-                        }.getOrNull()
-                    }
-                }
-                section == "images" -> {
-                    if (line != "none") {
-                        val idx = line.indexOf(':')
-                        if (idx > 0) {
-                            images.add(
-                                SsalImageInfo(
-                                    name = line.substring(0, idx).trim(),
-                                    path = line.substring(idx + 1).trim(),
-                                ),
-                            )
-                        }
-                    }
-                }
-                section == "profiles" -> {
-                    if (line != "none") {
-                        profiles.add(line)
-                    }
+    fun parseStatus(output: String): SsalStatus {
+        val json = runCatching { JSONObject(output.trim()) }.getOrNull() ?: return SsalStatus()
+        val runningProfile = json.optJSONObject("guest")?.optNonBlankString("profile")
+
+        val images = mutableListOf<SsalImageInfo>()
+        val imagesArray = json.optJSONArray("images")
+        if (imagesArray != null) {
+            for (i in 0 until imagesArray.length()) {
+                val item = imagesArray.optJSONObject(i) ?: continue
+                val name = item.optNonBlankString("name") ?: continue
+                val id = item.optNonBlankString("id") ?: continue
+                images.add(
+                    SsalImageInfo(
+                        name = name,
+                        path = id,
+                        androidVersion = item.optNonBlankString("android_version"),
+                        sha256 = item.optNonBlankString("sha256"),
+                    ),
+                )
+            }
+        }
+
+        val profiles = mutableListOf<String>()
+        val profilesArray = json.optJSONArray("profiles")
+        if (profilesArray != null) {
+            for (i in 0 until profilesArray.length()) {
+                val profile = profilesArray.optString(i, "").trim()
+                if (profile.isNotEmpty() && !profilesArray.isNull(i)) {
+                    profiles.add(profile)
                 }
             }
         }
+
+        val lastJob = json.optJSONObject("last_job")?.let { jobJson ->
+            SsalLastJob(
+                id = jobJson.optString("id", ""),
+                operation = jobJson.optString("operation", ""),
+                imageName = jobJson.optNonBlankString("image_name"),
+                status = jobJson.optString("status", ""),
+                message = jobJson.optNonBlankString("message"),
+            )
+        }
+
         return SsalStatus(
             runningProfile = runningProfile,
             images = images,

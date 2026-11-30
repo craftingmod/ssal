@@ -69,6 +69,7 @@ internal sealed interface DetailRoute {
     data object None : DetailRoute
     data class ProfileDetail(val profileName: String) : DetailRoute
     data class ImageDetail(val image: SsalImageInfo) : DetailRoute
+    data object AddImage : DetailRoute
 }
 
 internal enum class WindowWidthClass {

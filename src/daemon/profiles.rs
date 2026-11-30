@@ -77,7 +77,7 @@ pub(super) fn create_profile(
     result
 }
 
-pub(super) fn profile_list(root: &Path) -> io::Result<String> {
+pub(super) fn profile_list(root: &Path) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(root.join("guests"))? {
         let entry = entry?;
@@ -90,11 +90,7 @@ pub(super) fn profile_list(root: &Path) -> io::Result<String> {
         }
     }
     names.sort();
-    Ok(if names.is_empty() {
-        "none".into()
-    } else {
-        names.join("\n")
-    })
+    Ok(names)
 }
 pub(super) fn configure_profile(
     root: &Path,

@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import alyac.android.ssalsurface.ui.home.HomeScreen
+import alyac.android.ssalsurface.ui.images.AddImageScreen
 import alyac.android.ssalsurface.ui.images.ImageDetailScreen
 import alyac.android.ssalsurface.ui.images.ImagesScreen
 import alyac.android.ssalsurface.ui.navigation.AdaptiveManagerShell
@@ -103,8 +104,10 @@ private fun SsalManagerApp(
     LaunchedEffect(relayConnected, status?.lastJob?.id, status?.lastJob?.status) {
         val job = status?.lastJob
         if (relayConnected && job?.operation == "add" && job.status == "running") {
-            kotlinx.coroutines.delay(1_000L)
-            refreshStatus()
+            while (true) {
+                kotlinx.coroutines.delay(1_000L)
+                refreshStatus()
+            }
         }
     }
 
@@ -133,6 +136,12 @@ private fun SsalManagerApp(
             is DetailRoute.ImageDetail -> ImageDetailScreen(
                 image = detail.image,
                 onBack = { detailRoute = DetailRoute.None },
+            )
+            DetailRoute.AddImage -> AddImageScreen(
+                relayConnected = relayConnected,
+                status = status,
+                onBack = { detailRoute = DetailRoute.None },
+                onRefresh = ::refreshStatus,
             )
             DetailRoute.None -> when (selectedDestination) {
                 ManagerDestination.HOME -> HomeScreen(
@@ -177,6 +186,7 @@ private fun SsalManagerApp(
                     status = status,
                     onRefresh = ::refreshStatus,
                     onOpenImageDetail = { detailRoute = DetailRoute.ImageDetail(it) },
+                    onOpenAddImage = { detailRoute = DetailRoute.AddImage },
                 )
                 ManagerDestination.STORAGE -> StorageScreen(
                     openDrawer = openDrawer,
