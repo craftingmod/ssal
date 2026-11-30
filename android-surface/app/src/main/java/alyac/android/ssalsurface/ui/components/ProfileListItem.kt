@@ -19,6 +19,7 @@ import alyac.android.ssalsurface.R
 import com.composables.icons.lucide.R as LucideR
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -37,7 +38,16 @@ internal fun ProfileListCard(
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Card(modifier = modifier) {
+    val cardModifier = if (isActive) {
+        modifier.border(
+            width = 1.5.dp,
+            color = MiuixTheme.colorScheme.primary,
+            shape = RoundedCornerShape(CardDefaults.CornerRadius),
+        )
+    } else {
+        modifier
+    }
+    Card(modifier = cardModifier) {
         BasicComponent(
             title = profile,
             summary = summary,
@@ -47,19 +57,7 @@ internal fun ProfileListCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ProfileActionIconButton(
-                        iconRes = LucideR.drawable.lucide_ic_settings,
-                        contentDescription = stringResource(R.string.workspace_configure),
-                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                        onClick = onConfigure,
-                    )
                     if (isActive) {
-                        ProfileActionIconButton(
-                            iconRes = LucideR.drawable.lucide_ic_external_link,
-                            contentDescription = stringResource(R.string.workspace_open),
-                            tint = MiuixTheme.colorScheme.primary,
-                            onClick = onOpen,
-                        )
                         ProfileActionIconButton(
                             iconRes = LucideR.drawable.lucide_ic_square,
                             contentDescription = stringResource(R.string.workspace_stop),
@@ -67,7 +65,25 @@ internal fun ProfileListCard(
                             tint = MiuixTheme.colorScheme.error,
                             onClick = onStop,
                         )
+                        ProfileActionIconButton(
+                            iconRes = LucideR.drawable.lucide_ic_settings,
+                            contentDescription = stringResource(R.string.workspace_configure),
+                            tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                            onClick = onConfigure,
+                        )
+                        ProfileActionIconButton(
+                            iconRes = LucideR.drawable.lucide_ic_external_link,
+                            contentDescription = stringResource(R.string.workspace_open),
+                            tint = MiuixTheme.colorScheme.primary,
+                            onClick = onOpen,
+                        )
                     } else {
+                        ProfileActionIconButton(
+                            iconRes = LucideR.drawable.lucide_ic_settings,
+                            contentDescription = stringResource(R.string.workspace_configure),
+                            tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                            onClick = onConfigure,
+                        )
                         ProfileActionIconButton(
                             iconRes = LucideR.drawable.lucide_ic_play,
                             contentDescription = stringResource(R.string.workspace_start),
@@ -83,7 +99,7 @@ internal fun ProfileListCard(
 }
 
 @Composable
-private fun ProfileActionIconButton(
+internal fun ProfileActionIconButton(
     @DrawableRes iconRes: Int,
     contentDescription: String,
     tint: Color,

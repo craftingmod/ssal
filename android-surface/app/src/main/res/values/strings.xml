@@ -79,6 +79,14 @@
     <string name="profile_detail_locked_running">Stop the running Guest before editing profile settings</string>
     <string name="profile_detail_ready_edit">Ready to configure or boot</string>
     <string name="profile_detail_prepare">Prepare SELinux</string>
+    <string name="profile_detail_prepare_section">SELinux Preparation (ssal prepare)</string>
+    <string name="profile_detail_prepare_summary">Prepare SELinux policies and userdata for this profile</string>
+    <string name="profile_detail_doctor">Profile Check (ssal doctor)</string>
+    <string name="profile_detail_doctor_summary">Run diagnostic checks for this profile</string>
+    <string name="profile_detail_command_running">Running…</string>
+    <string name="profile_detail_command_succeeded">Completed (tap log icon to inspect)</string>
+    <string name="profile_detail_command_failed">Failed (tap log icon to inspect)</string>
+    <string name="action_close">Close</string>
     <string name="profile_detail_integration">Integration &amp; Network</string>
     <string name="profile_detail_microg_summary">Enable microG services inside this Guest profile</string>
     <string name="profile_detail_adguard_ca_summary">Install AdGuard CA certificate in Guest</string>
@@ -86,11 +94,8 @@
     <string name="profile_detail_unsupported_section">Other Spec Sections</string>
     <string name="profile_detail_display_hardware">Display, Virtual Wi-Fi &amp; Hardware</string>
     <string name="engine_api_not_exposed">Not yet exposed by ssald</string>
-    <string name="profile_detail_doctor">Profile Check (ssal doctor)</string>
-    <string name="profile_detail_doctor_expand">Tap to run and expand diagnostics</string>
-    <string name="profile_detail_doctor_collapse">Tap to collapse</string>
-    <string name="profile_detail_doctor_loading">Running ssal doctor...</string>
     <string name="profile_detail_cli_output">CLI Output</string>
+    <string name="profile_detail_cli_output_collapse">Tap to collapse</string>
     <string name="profile_detail_cli_output_empty">No command output yet</string>
     <string name="profile_detail_cli_output_ok">Last command succeeded (tap to view)</string>
     <string name="profile_detail_cli_output_error">Last command failed (tap to view)</string>

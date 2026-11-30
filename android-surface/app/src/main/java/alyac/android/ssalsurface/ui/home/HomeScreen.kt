@@ -151,10 +151,15 @@ internal fun HomeScreen(
                     }
                 }
             } else {
-                val displayProfiles = if (activeProfile != null && activeProfile !in profiles) {
+                val baseProfiles = if (activeProfile != null && activeProfile !in profiles) {
                     listOf(activeProfile) + profiles
                 } else {
                     profiles
+                }
+                val displayProfiles = if (anyGuestActive && activeProfile != null) {
+                    listOf(activeProfile) + baseProfiles.filter { it != activeProfile }
+                } else {
+                    baseProfiles
                 }
                 items(displayProfiles, key = { it }) { profile ->
                     val isThisActive = activeProfile == profile && anyGuestActive

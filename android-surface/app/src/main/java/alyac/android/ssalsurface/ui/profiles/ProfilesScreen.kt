@@ -98,7 +98,12 @@ internal fun ProfilesScreen(
                     }
                 }
             } else {
-                items(profiles, key = { it }) { profile ->
+                val displayProfiles = if (anyGuestActive && activeProfile != null) {
+                    listOf(activeProfile) + profiles.filter { it != activeProfile }
+                } else {
+                    profiles
+                }
+                items(displayProfiles, key = { it }) { profile ->
                     val isThisActive = activeProfile == profile && anyGuestActive
                     val summary = when {
                         isThisActive && (serviceState.phase == GuestLifecyclePhase.STARTING || serviceState.phase == GuestLifecyclePhase.BOOTING) ->
