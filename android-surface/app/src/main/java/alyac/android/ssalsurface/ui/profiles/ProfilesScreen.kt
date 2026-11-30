@@ -3,14 +3,17 @@ package alyac.android.ssalsurface.ui.profiles
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import alyac.android.ssalsurface.GuestLifecyclePhase
@@ -19,13 +22,15 @@ import alyac.android.ssalsurface.GuestSession
 import alyac.android.ssalsurface.R
 import alyac.android.ssalsurface.SsalStatus
 import alyac.android.ssalsurface.ui.components.ManagerScaffold
+import alyac.android.ssalsurface.ui.components.ProfileListCard
 import alyac.android.ssalsurface.ui.components.RefreshIconButton
+import com.composables.icons.lucide.R as LucideR
 import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -64,10 +69,6 @@ internal fun ProfilesScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
-                SmallTitle(text = stringResource(R.string.profiles_installed_section))
-            }
-
             if (!relayConnected) {
                 item {
                     Card(modifier = Modifier.fillMaxWidth()) {
@@ -106,75 +107,54 @@ internal fun ProfilesScreen(
                         anyGuestActive -> stringResource(R.string.profiles_other_running)
                         else -> stringResource(R.string.workspace_stopped)
                     }
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            BasicComponent(
-                                title = profile,
-                                summary = summary,
-                                onClick = { onOpenDetail(profile) },
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                TextButton(
-                                    text = stringResource(R.string.workspace_configure),
-                                    onClick = { onOpenDetail(profile) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (isThisActive) {
-                                    TextButton(
-                                        text = stringResource(R.string.workspace_open),
-                                        onClick = onOpenSurface,
-                                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(
-                                        text = stringResource(R.string.workspace_stop),
-                                        onClick = onStopGuest,
-                                        enabled = !serviceState.isBusy,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                } else {
-                                    TextButton(
-                                        text = stringResource(R.string.workspace_start),
-                                        onClick = { onStartProfile(profile) },
-                                        enabled = !anyGuestActive,
-                                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    ProfileListCard(
+                        profile = profile,
+                        summary = summary,
+                        isActive = isThisActive,
+                        startEnabled = relayConnected && !anyGuestActive,
+                        stopEnabled = !serviceState.isBusy,
+                        onRowClick = { onOpenDetail(profile) },
+                        onConfigure = { onOpenDetail(profile) },
+                        onStart = { onStartProfile(profile) },
+                        onOpen = onOpenSurface,
+                        onStop = onStopGuest,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
 
             item {
-                SmallTitle(text = stringResource(R.string.profiles_add_section))
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                val images = status?.images.orEmpty()
+                val addEnabled = relayConnected && images.isNotEmpty()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (relayConnected && images.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.profiles_no_images),
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                    Button(
+                        onClick = onOpenCreateProfile,
+                        enabled = addEnabled,
+                        colors = ButtonDefaults.buttonColorsPrimary(),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        val images = status?.images.orEmpty()
-                        if (images.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.profiles_no_images),
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
+                        val contentColor = if (addEnabled) {
+                            MiuixTheme.colorScheme.onPrimary
+                        } else {
+                            MiuixTheme.colorScheme.disabledOnPrimaryButton
                         }
-                        TextButton(
+                        Icon(
+                            painter = painterResource(id = LucideR.drawable.lucide_ic_plus),
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
                             text = stringResource(R.string.profiles_add_button),
-                            onClick = onOpenCreateProfile,
-                            enabled = relayConnected && images.isNotEmpty(),
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                            modifier = Modifier.fillMaxWidth(),
+                            color = contentColor,
                         )
                     }
                 }

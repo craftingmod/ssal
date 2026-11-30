@@ -20,6 +20,7 @@ import alyac.android.ssalsurface.GuestSession
 import alyac.android.ssalsurface.R
 import alyac.android.ssalsurface.SsalStatus
 import alyac.android.ssalsurface.ui.components.ManagerScaffold
+import alyac.android.ssalsurface.ui.components.ProfileListCard
 import alyac.android.ssalsurface.ui.components.RefreshIconButton
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -173,54 +174,21 @@ internal fun HomeScreen(
                         }.joinToString(" • ")
                     }
 
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            BasicComponent(
-                                title = profile,
-                                summary = stateText,
-                                onClick = {
-                                    if (isThisActive) onOpenSurface() else onOpenProfileDetail(profile)
-                                },
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                if (isThisActive) {
-                                    TextButton(
-                                        text = stringResource(R.string.workspace_open),
-                                        onClick = onOpenSurface,
-                                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(
-                                        text = stringResource(R.string.workspace_stop),
-                                        onClick = onStopGuest,
-                                        enabled = !serviceState.isBusy,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                } else {
-                                    TextButton(
-                                        text = stringResource(R.string.workspace_configure),
-                                        onClick = { onOpenProfileDetail(profile) },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(
-                                        text = stringResource(R.string.workspace_start),
-                                        onClick = { onStartProfile(profile) },
-                                        enabled = relayConnected && !anyGuestActive,
-                                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    ProfileListCard(
+                        profile = profile,
+                        summary = stateText,
+                        isActive = isThisActive,
+                        startEnabled = relayConnected && !anyGuestActive,
+                        stopEnabled = !serviceState.isBusy,
+                        onRowClick = {
+                            if (isThisActive) onOpenSurface() else onOpenProfileDetail(profile)
+                        },
+                        onConfigure = { onOpenProfileDetail(profile) },
+                        onStart = { onStartProfile(profile) },
+                        onOpen = onOpenSurface,
+                        onStop = onStopGuest,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
                 item {
                     TextButton(
