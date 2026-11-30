@@ -61,8 +61,7 @@
 
         <receiver
             android:name=".GuestSessionReceiver"
-            android:exported="false"
-            android:process=":microphone" />
+            android:exported="false" />
     </application>
 
 </manifest>

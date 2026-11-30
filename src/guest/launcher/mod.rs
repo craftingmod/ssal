@@ -2561,8 +2561,20 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                 .filter(|&s| s > 0);
             let mut boot_hold_deadline: Option<Instant> = None;
             let mut observed_system_ready = false;
-            let mut observed_apex_boot_completed = false;
             let mut observed_boot_completed = false;
+            let publish_boot_completed = || {
+                if phase7a {
+                    let marker = root.parent().unwrap().join(crate::daemon::GUEST_BOOT_COMPLETE_MARKER);
+                    if let Err(error) = File::create_new(marker) {
+                        eprintln!("Guest boot state update failed: {error}");
+                    }
+                }
+                if let Some(surface) = &surface {
+                    if let Err(error) = surface.ready() {
+                        eprintln!("Surface session ready notification failed: {error}");
+                    }
+                }
+            };
             let mut watch_ticks: u32 = 0;
             while Instant::now() < deadline {
                 crate::guest::process::supervision::check_interrupted()?;
@@ -2606,18 +2618,13 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                 }
                 if let Some(service) = &mut apexservice {
                     service.drain_output()?;
-                    if !observed_apex_boot_completed
+                    if !observed_boot_completed
                         && service
                             .log_contains("guest_apex_call=markBootCompleted")
                             .unwrap_or(false)
                     {
-                        observed_apex_boot_completed = true;
                         observed_boot_completed = true;
-                        if let Some(surface) = &surface {
-                            if let Err(error) = surface.ready() {
-                                eprintln!("Surface session ready notification failed: {error}");
-                            }
-                        }
+                        publish_boot_completed();
                     }
                     if service.exited()? {
                         return Err(io::Error::other("Guest apexservice exited during SystemServer residence"));
@@ -2650,7 +2657,10 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                                 println!("GUEST_SYSTEM_READY pid={pid} phase_returned=true");
                             }
                             if boot_hold_deadline.is_none() && system_server_boot_completed(&text, pid) {
-                                observed_boot_completed = true;
+                                if !observed_boot_completed {
+                                    observed_boot_completed = true;
+                                    publish_boot_completed();
+                                }
                                 println!("GUEST_BOOT_COMPLETED pid={pid} phase_returned=true");
                                 if let Some(secs) = hold_after_boot {
                                     println!("GUEST_HOLD_AFTER_BOOT secs={secs}");

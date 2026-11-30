@@ -484,6 +484,7 @@ class GuestSessionService : Service() {
         internal fun updateSession(session: GuestSession): Boolean {
             val service = running ?: return false
             val currentState = _state.value
+            if (currentState.phase == GuestLifecyclePhase.STOPPING) return true
             val matches = service.guestSession?.id == session.id ||
                 currentState.phase == GuestLifecyclePhase.STARTING ||
                 currentState.phase == GuestLifecyclePhase.BOOTING

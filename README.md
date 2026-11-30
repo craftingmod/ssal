@@ -63,6 +63,8 @@ none
 ...
 ```
 
+While a Guest session is active, its `GUEST_RUNNING` line includes `state=booting` or `state=running`.
+
 
 ### Prepare profile
 Create profile from system image (seperate userdata)

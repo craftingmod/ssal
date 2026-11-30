@@ -11,6 +11,8 @@ mod session;
 pub(crate) mod surface;
 mod surface_admin;
 
+pub(crate) const GUEST_BOOT_COMPLETE_MARKER: &str = "boot-complete";
+
 pub(crate) use session::run;
 #[cfg(feature = "phase2c-diagnostic")]
 pub(crate) use session::run_phase2c_diagnostic;

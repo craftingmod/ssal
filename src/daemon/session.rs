@@ -1,4 +1,4 @@
-use super::{atomic, now};
+use super::{atomic, now, GUEST_BOOT_COMPLETE_MARKER};
 use ssal::unix::{label_image, receive, reply, valid_image_name, ROOT, VERSION};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -20,13 +20,43 @@ struct GuestExit {
 struct RunningGuest {
     profile: String,
     pid: u32,
+    session_dir: PathBuf,
     log_path: PathBuf,
     logcat_path: PathBuf,
     pidfd: Arc<File>,
     exit: Arc<GuestExit>,
 }
 
+impl RunningGuest {
+    fn status_line(&self) -> Option<String> {
+        let state = guest_boot_state(&self.session_dir);
+        let mut worker = libc::pollfd {
+            fd: self.pidfd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // Once the worker exits, cleanup can remove the readiness marker.
+        if unsafe { libc::poll(&mut worker, 1, 0) } > 0 {
+            return None;
+        }
+        Some(format!(
+            "\nGUEST_RUNNING profile={} pid={} log={} state={state}",
+            self.profile,
+            self.pid,
+            self.log_path.display(),
+        ))
+    }
+}
+
 type ActiveGuest = Arc<Mutex<Option<RunningGuest>>>;
+
+fn guest_boot_state(session_dir: &Path) -> &'static str {
+    if session_dir.join(GUEST_BOOT_COMPLETE_MARKER).is_file() {
+        "running"
+    } else {
+        "booting"
+    }
+}
 
 fn log(root: &Path, text: &str) {
     if let Ok(mut f) = OpenOptions::new()
@@ -115,7 +145,7 @@ fn handle(
                 .lock()
                 .unwrap()
                 .as_ref()
-                .map(|g| format!("\nGUEST_RUNNING profile={} pid={} log={}", g.profile, g.pid, g.log_path.display()))
+                .and_then(RunningGuest::status_line)
                 .unwrap_or_default();
             reply(&mut stream, true, format!("HOST_ACTIVE{guest}\nimages:\n{images}\nprofiles:\n{profiles}\nlast job: {job}"))
         }
@@ -517,9 +547,11 @@ fn cleanup_guest_scratch(base: &Path) -> io::Result<()> {
             }
         }
     }
-    if let Err(error) = fs::remove_file(base.join("logcat")) {
-        if error.kind() != io::ErrorKind::NotFound {
-            return Err(error);
+    for name in ["logcat", GUEST_BOOT_COMPLETE_MARKER] {
+        if let Err(error) = fs::remove_file(base.join(name)) {
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(error);
+            }
         }
     }
     for path in [base.join("data"), base.join("system"), base.to_path_buf()] {
@@ -640,6 +672,7 @@ fn start_session(
     *active_guest.lock().unwrap() = Some(RunningGuest {
         profile: name.to_owned(),
         pid,
+        session_dir: base.clone(),
         log_path: log_path.clone(),
         logcat_path,
         pidfd: Arc::new(unsafe { File::from_raw_fd(raw_fd) }),
@@ -824,9 +857,12 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_guest_scratch_removes_overlay_staging() -> io::Result<()> {
+    fn cleanup_guest_scratch_removes_boot_state_and_overlay_staging() -> io::Result<()> {
         let base = std::env::temp_dir().join(format!("ssal-scratch-test-{}", std::process::id()));
         fs::create_dir(&base)?;
+        assert_eq!(guest_boot_state(&base), "booting");
+        File::create_new(base.join(GUEST_BOOT_COMPLETE_MARKER))?;
+        assert_eq!(guest_boot_state(&base), "running");
         for name in [
             "permissions-overlay",
             "vendor-vintf-overlay",
