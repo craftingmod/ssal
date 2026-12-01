@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun run build:src && bun run build:services && bun run build:native && bun run build:web && bun run package && bun run build:surface-app",
+    "build": "bun run build:src && bun run build:services && bun run build:native && bun run build:web && bun run build:surface-app :guest-app:assembleDebug && bun run package && bun run build:surface-app",
     "build:clean": "bun scripts/build-rust/build-android.ts clean",
     "build:services": "bun scripts/build-rust/build-android.ts services",
     "build:src": "bun scripts/build-rust/build-android.ts src",

@@ -3,37 +3,36 @@ package dev.ssal.app;
 import android.app.ActivityManager;
 import android.app.ActivityOptions;
 import android.app.KeyguardManager;
-import android.companion.AssociationInfo;
-import android.companion.AssociationRequest;
-import android.companion.CompanionDeviceManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentSender;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
-import android.hardware.display.VirtualDisplayConfig;
 import android.media.Image;
 import android.media.ImageReader;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.Parcel;
 import android.os.PowerManager;
+import android.os.ResultReceiver;
 import android.os.SystemClock;
 import android.view.Display;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.Surface;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -55,11 +54,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -102,9 +97,10 @@ public final class AppAgent {
     private final Handler imageHandler;
 
     private final ConcurrentHashMap<String, AppWindow> windows = new ConcurrentHashMap<>();
-    private final Object virtualDeviceLock = new Object();
-    private volatile Object virtualDevice;
-    private final AtomicInteger cachedCdmAssocId = new AtomicInteger(-1);
+    private static final String GUEST_APP_PACKAGE = "alyac.android.ssalguest";
+    private static final String DISPLAY_AUTHORITY = GUEST_APP_PACKAGE + ".display";
+    private final IBinder providerToken = new Binder();
+    private Object guestDisplayProvider;
     private final AtomicBoolean cdmApprovalPending = new AtomicBoolean(false);
     private final Object frameWakeLock = new Object();
     private final Object writeLock = new Object();
@@ -152,6 +148,7 @@ public final class AppAgent {
         volatile int displayId;
         volatile int taskId = -1;
         VirtualDisplay virtualDisplay;
+        boolean guestAppDisplay;
         volatile ImageReader imageReader;
         PowerManager.WakeLock screenWakeLock;
         long frameSeq = 0L;
@@ -305,202 +302,91 @@ public final class AppAgent {
         }
     }
 
-    private Object ensureVirtualDevice(boolean alwaysUnlocked) {
-        if (Build.VERSION.SDK_INT < 34) {
-            return null;
-        }
-        Object existing = virtualDevice;
-        if (existing != null) {
-            return existing;
-        }
-        synchronized (virtualDeviceLock) {
-            if (virtualDevice != null) {
-                return virtualDevice;
-            }
-            try {
-                int associationId = ensureCdmAssociation();
-                if (associationId <= 0) {
-                    System.err.println("GUEST_APP_VDM_NO_ASSOC");
-                    return null;
-                }
-                Object vdm = context.getSystemService("virtualdevice");
-                if (vdm == null) {
-                    System.err.println("GUEST_APP_VDM_SERVICE_NULL");
-                    return null;
-                }
-                Class<?> builderClass = Class.forName("android.companion.virtual.VirtualDeviceParams$Builder");
-                Object builder = builderClass.getConstructor().newInstance();
-                try {
-                    builderClass.getMethod("setName", String.class).invoke(builder, "ssal-app-vd");
-                } catch (Throwable ignored) {
-                }
-                if (alwaysUnlocked) {
-                    try {
-                        // LOCK_STATE_ALWAYS_UNLOCKED = 1
-                        builderClass.getMethod("setLockState", int.class).invoke(builder, 1);
-                    } catch (Throwable ignored) {
-                    }
-                }
-                try {
-                    // POLICY_TYPE_RECENTS = 2, DEVICE_POLICY_CUSTOM = 1
-                    builderClass.getMethod("setDevicePolicy", int.class, int.class).invoke(builder, 2, 1);
-                } catch (Throwable ignored) {
-                }
-                Object params = builderClass.getMethod("build").invoke(builder);
-                Class<?> paramsClass = Class.forName("android.companion.virtual.VirtualDeviceParams");
-                Object vd = vdm.getClass()
-                        .getMethod("createVirtualDevice", int.class, paramsClass)
-                        .invoke(vdm, associationId, params);
-                virtualDevice = vd;
-                System.out.println("GUEST_APP_VDM_CREATED assocId=" + associationId);
-                System.out.flush();
-                return vd;
-            } catch (Throwable t) {
-                Throwable cause = t instanceof InvocationTargetException ? t.getCause() : t;
-                System.err.println("GUEST_APP_VDM_INIT_ERR=" + cause);
-                return null;
-            }
-        }
-    }
-
-    private static boolean isSupportedVdmProfile(String profile) {
-        return AssociationRequest.DEVICE_PROFILE_APP_STREAMING.equals(profile)
-                || AssociationRequest.DEVICE_PROFILE_NEARBY_DEVICE_STREAMING.equals(profile)
-                || AssociationRequest.DEVICE_PROFILE_COMPUTER.equals(profile)
-                || AssociationRequest.DEVICE_PROFILE_AUTOMOTIVE_PROJECTION.equals(profile);
-    }
-
-    private int ensureCdmAssociation() {
-        int cached = cachedCdmAssocId.get();
-        if (cached > 0) {
-            return cached;
+    private Bundle guestDisplayCall(String method, String windowId, Bundle request) throws Exception {
+        if (guestDisplayProvider == null) {
+            Class<?> amClass = Class.forName("android.app.IActivityManager");
+            Object am = ActivityManager.class.getMethod("getService").invoke(null);
+            Object holder = amClass.getMethod("getContentProviderExternal",
+                    String.class, int.class, IBinder.class, String.class)
+                    .invoke(am, DISPLAY_AUTHORITY, 0, providerToken, "ssal-app-agent");
+            if (holder == null) return Bundle.EMPTY;
+            guestDisplayProvider = holder.getClass().getField("provider").get(holder);
         }
         try {
-            CompanionDeviceManager cdm = context.getSystemService(CompanionDeviceManager.class);
-            if (cdm == null) return -1;
-            for (AssociationInfo association : cdm.getMyAssociations()) {
-                if (isSupportedVdmProfile(association.getDeviceProfile())) {
-                    cachedCdmAssocId.set(association.getId());
-                    cdmApprovalPending.set(false);
-                    return association.getId();
-                }
+            Class<?> providerClass = Class.forName("android.content.IContentProvider");
+            Class<?> attributionClass = Class.forName("android.content.AttributionSource");
+            Object attribution = Context.class.getMethod("getAttributionSource").invoke(context);
+            Bundle response = (Bundle) providerClass.getMethod("call", attributionClass,
+                    String.class, String.class, String.class, Bundle.class)
+                    .invoke(guestDisplayProvider, attribution, DISPLAY_AUTHORITY, method, windowId, request);
+            return response != null ? response : Bundle.EMPTY;
+        } catch (InvocationTargetException error) {
+            if (error.getCause() instanceof android.os.DeadObjectException) {
+                guestDisplayProvider = null;
             }
-            return createCdmAssociation(cdm);
-        } catch (Throwable t) {
-            Throwable cause = t instanceof InvocationTargetException ? t.getCause() : t;
-            System.err.println("GUEST_APP_CDM_ERR=" + cause);
+            throw error;
         }
-        return -1;
     }
 
-    private int createCdmAssociation(CompanionDeviceManager cdm) {
-        if (Build.VERSION.SDK_INT < 33) {
-            return -1;
-        }
+    private static Bundle displayRequest(int width, int height, int dpi, Surface surface) {
+        Bundle request = new Bundle();
+        request.putInt("width", width);
+        request.putInt("height", height);
+        request.putInt("dpi", dpi);
+        request.putParcelable("surface", surface);
+        return request;
+    }
+
+    private void requestCdmApproval(String windowId) {
+        if (!cdmApprovalPending.compareAndSet(false, true)) return;
         try {
-            AssociationRequest request = new AssociationRequest.Builder()
-                    .setDeviceProfile(AssociationRequest.DEVICE_PROFILE_APP_STREAMING)
-                    .setDisplayName("SSAL App Streaming")
-                    .setSelfManaged(true)
-                    .build();
-            final CountDownLatch latch = new CountDownLatch(1);
-            final AtomicInteger assocId = new AtomicInteger(-1);
-            Executor directExecutor = new Executor() {
+            Intent intent = new Intent(Intent.ACTION_MAIN)
+                    .setClassName(GUEST_APP_PACKAGE, GUEST_APP_PACKAGE + ".MainActivity")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ResultReceiver callback = new ResultReceiver(new Handler(Looper.getMainLooper())) {
                 @Override
-                public void execute(Runnable command) {
-                    command.run();
+                protected void onReceiveResult(int associationId, Bundle result) {
+                    cdmApprovalPending.set(false);
+                    try {
+                        JSONObject response = new JSONObject();
+                        response.put("op", associationId > 0 ? "cdm_approved" : "cdm_failed");
+                        sendJson(response);
+                    } catch (Exception error) {
+                        System.err.println("GUEST_APP_CDM_NOTIFY_ERR=" + error);
+                    }
                 }
             };
-            cdm.associate(request, directExecutor, new CompanionDeviceManager.Callback() {
-                @Override
-                public void onAssociationCreated(AssociationInfo associationInfo) {
-                    cdmApprovalPending.set(false);
-                    if (associationInfo != null && isSupportedVdmProfile(associationInfo.getDeviceProfile())) {
-                        int id = associationInfo.getId();
-                        cachedCdmAssocId.set(id);
-                        assocId.set(id);
-                        System.out.println("GUEST_APP_CDM_CREATED assocId=" + id
-                                + " profile=" + associationInfo.getDeviceProfile());
-                        System.out.flush();
-                        try {
-                            JSONObject approved = new JSONObject();
-                            approved.put("op", "cdm_approved");
-                            approved.put("associationId", id);
-                            sendJson(approved);
-                        } catch (Throwable ignored) {
-                        }
-                    } else {
-                        System.err.println("GUEST_APP_CDM_BAD_PROFILE="
-                                + (associationInfo != null ? associationInfo.getDeviceProfile() : "null"));
-                    }
-                    latch.countDown();
-                }
-
-                @Override
-                public void onAssociationPending(IntentSender intentSender) {
-                    System.err.println("GUEST_APP_CDM_PENDING");
-                    if (intentSender != null) {
-                        try {
-                            Intent fillIn = new Intent();
-                            fillIn.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            intentSender.sendIntent(context, 0, fillIn, null, null);
-                            cdmApprovalPending.set(true);
-                            System.out.println("GUEST_APP_CDM_PROMPT_SENT");
-                            System.out.flush();
-                        } catch (Throwable sendErr) {
-                            cdmApprovalPending.set(false);
-                            System.err.println("GUEST_APP_CDM_SEND_ERR=" + sendErr);
-                        }
-                    }
-                    latch.countDown();
-                }
-
-                @Override
-                public void onFailure(CharSequence error) {
-                    cdmApprovalPending.set(false);
-                    System.err.println("GUEST_APP_CDM_FAIL msg=" + error);
-                    latch.countDown();
-                }
-            });
-            if (!latch.await(5, TimeUnit.SECONDS)) {
-                System.err.println("GUEST_APP_CDM_TIMEOUT");
+            Parcel parcel = Parcel.obtain();
+            try {
+                // The Guest APK can unmarshal the framework receiver, not this JAR's subclass.
+                callback.writeToParcel(parcel, 0);
+                parcel.setDataPosition(0);
+                intent.putExtra("approval", ResultReceiver.CREATOR.createFromParcel(parcel));
+            } finally {
+                parcel.recycle();
             }
-            return assocId.get();
-        } catch (Throwable t) {
+            int result = (Integer) startActivityAsUserMethod.invoke(activityTaskManager,
+                    null, context.getPackageName(), null, intent, null, null, null,
+                    0, 0, null, ActivityOptions.makeBasic().toBundle(), 0);
+            if (!(Boolean) ActivityManager.class.getMethod("isStartResultSuccessful", int.class)
+                    .invoke(null, result)) {
+                throw new IllegalStateException("CDM Activity start failed: " + result);
+            }
+        } catch (Exception error) {
             cdmApprovalPending.set(false);
-            Throwable cause = t instanceof InvocationTargetException ? t.getCause() : t;
-            System.err.println("GUEST_APP_CDM_CREATE_ERR=" + cause);
-            return -1;
+            sendError("window_error", "", windowId, "Unable to open the Guest CDM approval screen");
+            System.err.println("GUEST_APP_CDM_ACTIVITY_ERR=" + error);
         }
     }
 
-    private VirtualDisplay createVdmVirtualDisplay(
-            String name,
-            int width,
-            int height,
-            int dpi,
-            ImageReader reader,
-            int flags,
-            boolean alwaysUnlocked
-    ) {
-        Object vd = ensureVirtualDevice(alwaysUnlocked);
-        if (vd == null) return null;
+    private void releaseGuestDisplay(AppWindow win) {
+        if (!win.guestAppDisplay) return;
         try {
-            VirtualDisplayConfig config = new VirtualDisplayConfig.Builder(name, width, height, dpi)
-                    .setSurface(reader.getSurface())
-                    .setFlags(flags)
-                    .build();
-            Method createMethod = vd.getClass().getMethod(
-                    "createVirtualDisplay",
-                    VirtualDisplayConfig.class,
-                    Executor.class,
-                    VirtualDisplay.Callback.class
-            );
-            return (VirtualDisplay) createMethod.invoke(vd, config, null, null);
-        } catch (Throwable t) {
-            Throwable cause = t instanceof InvocationTargetException ? t.getCause() : t;
-            System.err.println("GUEST_APP_VDM_DISPLAY_ERR=" + cause);
-            return null;
+            guestDisplayCall("release", win.windowId, null);
+        } catch (Exception error) {
+            System.err.println("GUEST_APP_VDM_RELEASE_ERR=" + error);
+        } finally {
+            win.guestAppDisplay = false;
         }
     }
 
@@ -857,39 +743,41 @@ public final class AppAgent {
             int usedFlags = trustedFlags;
             int preferredGroupId = -1;
             String via = "vdm";
-            vd = createVdmVirtualDisplay(
-                    "ssal-app-" + windowId,
-                    width,
-                    height,
-                    dpi,
-                    reader,
-                    usedFlags,
-                    alwaysUnlocked
-            );
-            if (vd != null) {
-                preferredGroupId = displayGroupId(vd.getDisplay());
-                if (preferredGroupId <= 0) {
-                    vd.release();
-                    vd = null;
-                }
-            }
-            if (vd == null && cdmApprovalPending.get()) {
+            Display display = null;
+            if (Build.VERSION.SDK_INT >= 34) {
+                Bundle request = displayRequest(width, height, dpi, reader.getSurface());
+                request.putInt("flags", usedFlags);
+                request.putBoolean("alwaysUnlocked", alwaysUnlocked);
+                request.putBinder("agent", providerToken);
+                Bundle response = Bundle.EMPTY;
                 try {
+                    response = guestDisplayCall("create", windowId, request);
+                } catch (Exception error) {
+                    Throwable cause = error instanceof InvocationTargetException ? error.getCause() : error;
+                    System.err.println("GUEST_APP_VDM_DISPLAY_ERR=" + cause);
+                }
+                if (response.getBoolean("needsApproval")) {
                     reader.close();
-                } catch (Throwable ignored) {
+                    JSONObject pending = new JSONObject();
+                    pending.put("op", "window_cdm_pending");
+                    pending.put("reqId", reqId);
+                    pending.put("windowId", windowId);
+                    sendJson(pending);
+                    requestCdmApproval(windowId);
+                    return;
                 }
-                win.imageReader = null;
-                try {
-                    JSONObject resp = new JSONObject();
-                    resp.put("op", "window_cdm_pending");
-                    resp.put("reqId", reqId);
-                    resp.put("windowId", windowId);
-                    sendJson(resp);
-                } catch (Throwable ignored) {
+                int displayId = response.getInt("displayId", -1);
+                if (displayId > 0) {
+                    win.guestAppDisplay = true;
+                    display = displayManager.getDisplay(displayId);
+                    preferredGroupId = displayGroupId(display);
+                    if (preferredGroupId <= 0) {
+                        releaseGuestDisplay(win);
+                        display = null;
+                    }
                 }
-                return;
             }
-            if (vd == null) {
+            if (display == null) {
                 via = "dm";
                 usedFlags = preferredFlags;
                 try {
@@ -913,7 +801,7 @@ public final class AppAgent {
                     System.err.println("GUEST_APP_DISPLAY_FLAGS_ERR=" + fallbackEx);
                 }
             }
-            boolean usedFallback = vd == null;
+            boolean usedFallback = display == null && vd == null;
             if (usedFallback) {
                 try {
                     usedFlags = trustedFlags;
@@ -938,14 +826,15 @@ public final class AppAgent {
                 }
             }
 
-            if (vd == null || vd.getDisplay() == null) {
+            if (display == null && vd != null) display = vd.getDisplay();
+            if (display == null) {
                 reader.close();
                 sendError("window_error", reqId, windowId, "createVirtualDisplay returned null");
                 return;
             }
 
             win.virtualDisplay = vd;
-            Display display = vd.getDisplay();
+
             win.displayId = display.getDisplayId();
             if (usedFallback) {
                 PowerManager power = context.getSystemService(PowerManager.class);
@@ -989,6 +878,7 @@ public final class AppAgent {
             sendWindowOpened(reqId, win);
         } catch (Throwable t) {
             windows.remove(windowId);
+            releaseGuestDisplay(win);
             if (win.screenWakeLock != null && win.screenWakeLock.isHeld()) {
                 win.screenWakeLock.release();
             }
@@ -1102,8 +992,13 @@ public final class AppAgent {
             win.height = height;
             win.densityDpi = dpi;
             win.imageReader = newReader;
-            win.virtualDisplay.setSurface(newReader.getSurface());
-            win.virtualDisplay.resize(width, height, dpi);
+            if (win.guestAppDisplay) {
+                guestDisplayCall("resize", win.windowId,
+                        displayRequest(width, height, dpi, newReader.getSurface()));
+            } else {
+                win.virtualDisplay.setSurface(newReader.getSurface());
+                win.virtualDisplay.resize(width, height, dpi);
+            }
             if (oldReader != null) {
                 try { oldReader.close(); } catch (Throwable ignored) {}
             }
@@ -1324,6 +1219,7 @@ public final class AppAgent {
                 }
             }
         }
+        releaseGuestDisplay(win);
         if (win.virtualDisplay != null) {
             try { win.virtualDisplay.release(); } catch (Throwable ignored) {}
         }

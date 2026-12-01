@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+    <privapp-permissions package="alyac.android.ssalguest">
+        <permission name="android.permission.REQUEST_COMPANION_PROFILE_APP_STREAMING" />
+        <permission name="android.permission.REQUEST_COMPANION_SELF_MANAGED" />
+    </privapp-permissions>
+    <hidden-api-whitelisted-app package="alyac.android.ssalguest" />
+</permissions>

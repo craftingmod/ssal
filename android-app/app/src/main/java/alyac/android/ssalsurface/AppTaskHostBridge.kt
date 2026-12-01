@@ -638,6 +638,15 @@ internal class AppTaskHostBridge(private val context: Context) {
                         retryOpenWindow(win.windowId, densityDpi)
                     }
             }
+            "cdm_failed" -> {
+                AppTaskRegistry.openWindows.value.values
+                    .filter { it.status == AppWindowStatus.CDM_PENDING }
+                    .forEach { win ->
+                        AppTaskRegistry.updateWindow(win.windowId) { cur ->
+                            cur.copy(status = AppWindowStatus.ERROR)
+                        }
+                    }
+            }
             "window_closed" -> {
                 val windowId = obj.optString("windowId")
                 targets.remove(windowId)

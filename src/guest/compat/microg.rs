@@ -238,22 +238,36 @@ pub(in crate::guest) fn apply(
     fs::create_dir_all(&stage)?;
     fs::set_permissions(&stage, fs::Permissions::from_mode(0o755))?;
 
+    let mut apps = vec![("GmsCore", apks.gmscore.as_path())];
+    if let Some(fakestore) = &apks.fakestore {
+        apps.push(("FakeStore", fakestore.as_path()));
+    }
+    mount_privileged_apps(mounts, root, &stage, &apps,
+        "privapp-permissions-microg.xml", PRIVAPP_PERMISSIONS_XML, system_label.as_deref())?;
+    println!("Guest microG: mounted GmsCore{} (ro)", if apks.fakestore.is_some() { " + FakeStore" } else { "" });
+    Ok(())
+}
+
+pub(in crate::guest) fn mount_privileged_apps(
+    mounts: &mut Mounts,
+    root: &Path,
+    stage: &Path,
+    apps: &[(&str, &Path)],
+    xml_name: &str,
+    permissions_xml: &str,
+    system_label: Option<&str>,
+) -> io::Result<()> {
     let priv_app_dir = crate::guest::mount::guest_path(root, "system/priv-app")?;
     let perms_dir = crate::guest::mount::guest_path(root, "system/etc/permissions")?;
 
-    let mut apps = vec![("GmsCore", &apks.gmscore)];
-    if let Some(fakestore) = &apks.fakestore {
-        apps.push(("FakeStore", fakestore));
-    }
-
-    for (app_name, src_apk) in apps {
+    for &(app_name, src_apk) in apps {
         let target_dir = priv_app_dir.join(app_name);
         if let Ok(meta) = fs::symlink_metadata(&target_dir) {
             if !meta.is_dir() || fs::read_dir(&target_dir)?.next().is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     format!(
-                        "microG target already exists in system: {}",
+                        "Guest app target already exists in system: {}",
                         target_dir.display()
                     ),
                 ));
@@ -264,26 +278,25 @@ pub(in crate::guest) fn apply(
         let staged_dir = stage.join("priv-app").join(app_name);
         fs::create_dir_all(&staged_dir)?;
         fs::set_permissions(&staged_dir, fs::Permissions::from_mode(0o755))?;
-        set_system_label(&staged_dir, system_label.as_deref())?;
+        set_system_label(&staged_dir, system_label)?;
 
         let staged_apk = staged_dir.join(format!("{app_name}.apk"));
         fs::copy(src_apk, &staged_apk)?;
         fs::set_permissions(&staged_apk, fs::Permissions::from_mode(0o644))?;
-        set_system_label(&staged_apk, system_label.as_deref())?;
+        set_system_label(&staged_apk, system_label)?;
 
         fs::set_permissions(&target_dir, fs::Permissions::from_mode(0o755))?;
-        set_system_label(&target_dir, system_label.as_deref())?;
+        set_system_label(&target_dir, system_label)?;
         mounts.bind(&staged_dir, &target_dir, true, false)?;
     }
 
-    let xml_name = "privapp-permissions-microg.xml";
     let target_xml = perms_dir.join(xml_name);
     if let Ok(meta) = fs::symlink_metadata(&target_xml) {
         if !meta.is_file() || meta.len() != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!(
-                    "microG permissions XML already exists in system: {}",
+                    "Guest app permissions XML already exists in system: {}",
                     target_xml.display()
                 ),
             ));
@@ -294,22 +307,14 @@ pub(in crate::guest) fn apply(
     let staged_xml_dir = stage.join("etc/permissions");
     fs::create_dir_all(&staged_xml_dir)?;
     let staged_xml = staged_xml_dir.join(xml_name);
-    fs::write(&staged_xml, PRIVAPP_PERMISSIONS_XML)?;
+    fs::write(&staged_xml, permissions_xml)?;
     fs::set_permissions(&staged_xml, fs::Permissions::from_mode(0o644))?;
-    set_system_label(&staged_xml, system_label.as_deref())?;
+    set_system_label(&staged_xml, system_label)?;
 
     fs::set_permissions(&target_xml, fs::Permissions::from_mode(0o644))?;
-    set_system_label(&target_xml, system_label.as_deref())?;
+    set_system_label(&target_xml, system_label)?;
     mounts.bind(&staged_xml, &target_xml, true, false)?;
 
-    println!(
-        "Guest microG: mounted GmsCore{} (ro)",
-        if apks.fakestore.is_some() {
-            " + FakeStore"
-        } else {
-            ""
-        }
-    );
     Ok(())
 }
 

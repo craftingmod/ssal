@@ -505,6 +505,23 @@ pub(super) fn verify(
             false,
         )?;
         crate::guest::compat::microg::apply(&mut mounts, &root, profile_dir, policy.as_ref())?;
+        let guest_apk = std::env::current_exe()?.with_file_name("ssal-guest.apk");
+        if guest_apk.is_file() {
+            let system_label = policy
+                .as_ref()
+                .map(|plan| plan.context("system_file", false))
+                .transpose()?;
+            let stage = root.with_file_name("selinux-overlay").join("ssal-guest");
+            crate::guest::compat::microg::mount_privileged_apps(
+                &mut mounts,
+                &root,
+                &stage,
+                &[("SsalGuest", &guest_apk)],
+                "privapp-permissions-ssal-guest.xml",
+                include_str!("../../../android-app/guest-app/privapp-permissions.xml"),
+                system_label.as_deref(),
+            )?;
+        }
         crate::guest::compat::patches::code_bridges(&mut mounts, &root, &patch_dir)?;
         println!("guest stage: APEX preparation");
         apex::prepare(

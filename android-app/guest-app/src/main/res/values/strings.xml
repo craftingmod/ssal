@@ -1,3 +1,5 @@
 <resources>
+    <string name="connect_streaming">Connect app streaming</string>
+    <string name="streaming_connected">App streaming connected</string>
     <string name="app_name">SsalGuest</string>
 </resources>

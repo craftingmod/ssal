@@ -72,6 +72,11 @@ const entries: { name: string; path: string; mode: number }[] = [
     path: `out/bin/${name}`,
     mode: name.endsWith(".so") || name.endsWith(".jar") ? 0o100644 : 0o100755,
   })),
+  {
+    name: "bin/ssal-guest.apk",
+    path: "android-app/guest-app/build/outputs/apk/debug/guest-app-debug.apk",
+    mode: 0o100644,
+  },
 ]
 for (let i = entries.length - 1; i >= 0; i--) {
   if (entries[i].name !== "bin/surface-signers.jar" && entries[i].name.endsWith(".jar") && !existsSync(entries[i].path)) {
