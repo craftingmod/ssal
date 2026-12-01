@@ -33,7 +33,7 @@ if [[ "$build_target" == clean ]]; then
         out/bin/ssal-context-map.so out/bin/ssal-phase2-log.so \
         out/bin/ssal-binder-ipc out/bin/ssal-zygote-diag.so out/bin/ssal-zygote-fd-reopen.so \
         out/bin/ssal-zygote-selinux-noop.so out/bin/fork-probe.jar out/bin/input-injector.jar out/bin/wifi-agent.jar \
-        out/bin/notification-agent.jar out/bin/app-agent.jar out/bin/surface-signers.jar
+        out/bin/notification-agent.jar out/bin/app-agent.jar out/bin/libssal_app_frames.so out/bin/surface-signers.jar
     build_target=all
 fi
 mkdir -p out/bin
@@ -78,6 +78,9 @@ if [[ "$build_target" == all || "$build_target" == native ]]; then
     bash scripts/build-rust/build-sensor-host.sh
     bash scripts/build-rust/build-media-host.sh
     bash scripts/build-rust/build-jars.sh
+    "$android_ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang" \
+        -shared -fPIC -Os -Wall -Wextra -Werror -Wl,--no-undefined native/app-agent/hardware_frames.c \
+        -landroid -o out/bin/libssal_app_frames.so
     cargo build --locked --release --manifest-path tools/rsbinder/Cargo.toml --target aarch64-linux-android
     install -m 755 "$CARGO_TARGET_DIR/aarch64-linux-android/release/ssal-binder-ipc" out/bin/ssal-binder-ipc
     android30_linker="$android_ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang"

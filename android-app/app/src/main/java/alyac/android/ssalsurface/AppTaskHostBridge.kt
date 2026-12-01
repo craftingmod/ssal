@@ -10,9 +10,13 @@ import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
 import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +30,7 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.File
+import java.io.FileDescriptor
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
@@ -228,6 +233,11 @@ internal class AppTaskHostBridge(private val context: Context) {
         var viewHeight: Int = 0
         var densityDpi: Int = 0
         var bitmap: Bitmap? = null
+        var renderer: Long = 0
+        var renderSurface: Surface? = null
+        var renderWidth: Int = 0
+        var renderHeight: Int = 0
+        var firstHardwareFrame = true
         var opened: Boolean = false
         val dstRect = Rect()
         val paint = Paint().apply { isFilterBitmap = false }
@@ -245,6 +255,12 @@ internal class AppTaskHostBridge(private val context: Context) {
     private var clientOut: DataOutputStream? = null
     @Volatile
     private var stopped = false
+    private var hardwareTransportFailed = false
+
+    private external fun nativeCreateFrameRenderer(): Long
+    private external fun nativeSetFrameSurface(renderer: Long, surface: Surface?, width: Int, height: Int)
+    private external fun nativeReceiveFrame(fd: Int, renderer: Long, width: Int, height: Int): Boolean
+    private external fun nativeDestroyFrameRenderer(renderer: Long)
 
     fun start(sessionId: String?) {
         synchronized(ioLock) {
@@ -286,7 +302,7 @@ internal class AppTaskHostBridge(private val context: Context) {
             serverSocket = null
             socketPath.delete()
         }
-        targets.clear()
+        targets.keys.toList().forEach(::clearWindow)
         AppTaskRegistry.detachBridge(this)
         writerExecutor.shutdownNow()
     }
@@ -316,6 +332,9 @@ internal class AppTaskHostBridge(private val context: Context) {
     private fun handleClient(client: LocalSocket) {
         val out = DataOutputStream(BufferedOutputStream(client.outputStream))
         val inp = DataInputStream(BufferedInputStream(client.inputStream))
+        var graphicsReady = false
+        val graphics = if (hardwareTransportFailed) null else offerGraphicsSocket(client)
+        var first = true
         synchronized(ioLock) {
             runCatching { clientSocket?.close() }
             clientSocket = client
@@ -334,9 +353,22 @@ internal class AppTaskHostBridge(private val context: Context) {
                 val payload = ByteArray(len)
                 inp.readFully(payload)
                 when (type) {
+                    TYPE_GRAPHICS_OFFER -> if (first && len == 0 && graphics != null) {
+                        graphicsReady = true
+                        Log.i(TAG, "Accepted VDM graphics socket")
+                        sendJson(JSONObject().put("op", "hardware_ready"))
+                    }
                     TYPE_JSON -> handleJson(String(payload, StandardCharsets.UTF_8))
                     TYPE_FRAME -> handleFrame(payload)
+                    TYPE_HARDWARE_FRAME -> try {
+                        if (!graphicsReady || graphics == null) throw IOException("Unnegotiated graphics frame")
+                        handleHardwareFrame(graphics.fd, payload)
+                    } catch (e: IOException) {
+                        hardwareTransportFailed = true
+                        throw e
+                    }
                 }
+                first = false
             }
         } catch (_: EOFException) {
             // Disconnected
@@ -350,8 +382,37 @@ internal class AppTaskHostBridge(private val context: Context) {
                 }
             }
             runCatching { client.close() }
+            runCatching { graphics?.close() }
+            targets.keys.toList().forEach(::clearWindow)
             AppTaskRegistry.setConnected(this, false)
         }
+    }
+
+    private fun offerGraphicsSocket(client: LocalSocket): ParcelFileDescriptor? {
+        if (runCatching { System.loadLibrary("ssal_presenter") }.isFailure) return null
+        val local = FileDescriptor()
+        val relay = FileDescriptor()
+        var received: ParcelFileDescriptor? = null
+        try {
+            Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_SEQPACKET or OsConstants.SOCK_CLOEXEC,
+                0, local, relay)
+            Os.shutdown(local, OsConstants.SHUT_WR)
+            Os.shutdown(relay, OsConstants.SHUT_RD)
+            received = ParcelFileDescriptor.dup(local)
+            client.setFileDescriptorsForSend(arrayOf(relay))
+            client.outputStream.write(byteArrayOf(TYPE_GRAPHICS_OFFER, 0, 0, 0, 0))
+            return received
+        } catch (e: ErrnoException) {
+            Log.w(TAG, "Could not open VDM graphics socket", e)
+        } catch (e: IOException) {
+            Log.w(TAG, "Could not offer VDM graphics socket", e)
+        } finally {
+            client.setFileDescriptorsForSend(null)
+            if (local.valid()) runCatching { Os.close(local) }
+            if (relay.valid()) runCatching { Os.close(relay) }
+        }
+        runCatching { received?.close() }
+        return null
     }
 
     private fun sendJson(obj: JSONObject) {
@@ -468,6 +529,10 @@ internal class AppTaskHostBridge(private val context: Context) {
         synchronized(target.lock) {
             if (target.holder === holder) {
                 target.holder = null
+                if (target.renderer != 0L) {
+                    nativeSetFrameSurface(target.renderer, null, 0, 0)
+                    target.renderSurface = null
+                }
             }
         }
         cancelTouch(windowId)
@@ -545,11 +610,19 @@ internal class AppTaskHostBridge(private val context: Context) {
         targets.remove(windowId)?.let { target ->
             synchronized(target.lock) {
                 target.holder = null
+                destroyRenderer(target)
                 target.bitmap?.recycle()
                 target.bitmap = null
             }
         }
         AppTaskRegistry.removeWindow(windowId)
+    }
+
+    private fun destroyRenderer(target: SurfaceTarget) {
+        if (target.renderer == 0L) return
+        nativeDestroyFrameRenderer(target.renderer)
+        target.renderer = 0
+        target.renderSurface = null
     }
 
     private fun handleJson(raw: String) {
@@ -709,6 +782,7 @@ internal class AppTaskHostBridge(private val context: Context) {
         synchronized(target.lock) {
             val holder = target.holder ?: return
             if (!holder.surface.isValid) return
+            destroyRenderer(target)
             var bmp = target.bitmap
             if (bmp == null || bmp.width != width || bmp.height != height) {
                 bmp?.recycle()
@@ -726,10 +800,54 @@ internal class AppTaskHostBridge(private val context: Context) {
         }
     }
 
+    private fun handleHardwareFrame(socket: Int, metadata: ByteArray) {
+        if (metadata.size !in 19..128) throw IOException("Invalid graphics metadata size")
+        val bb = ByteBuffer.wrap(metadata)
+        val idLength = bb.short.toInt() and 0xFFFF
+        if (metadata.size != 18 + idLength) throw IOException("Invalid graphics window ID")
+        val id = ByteArray(idLength)
+        bb.get(id)
+        val windowId = String(id, StandardCharsets.UTF_8)
+        val width = bb.int
+        val height = bb.int
+        val sequence = bb.long
+        val target = targets[windowId]
+        val rendered = if (target == null) {
+            nativeReceiveFrame(socket, 0, width, height)
+        } else synchronized(target.lock) {
+            val surface = target.holder?.surface?.takeIf { it.isValid }
+            if (surface == null || target.bitmap != null) {
+                val valid = nativeReceiveFrame(socket, 0, width, height)
+                valid && target.bitmap == null
+            } else {
+                if (target.renderer == 0L) target.renderer = nativeCreateFrameRenderer()
+                if (target.renderSurface !== surface || target.renderWidth != target.viewWidth ||
+                    target.renderHeight != target.viewHeight
+                ) {
+                    nativeSetFrameSurface(target.renderer, surface, target.viewWidth, target.viewHeight)
+                    target.renderSurface = surface
+                    target.renderWidth = target.viewWidth
+                    target.renderHeight = target.viewHeight
+                }
+                val drawn = nativeReceiveFrame(socket, target.renderer, width, height)
+                if (drawn && target.firstHardwareFrame) {
+                    target.firstHardwareFrame = false
+                    Log.i(TAG, "Displayed hardware frame ${width}x$height for $windowId")
+                }
+                if (!drawn) destroyRenderer(target)
+                drawn
+            }
+        }
+        sendJson(JSONObject().put("op", "hardware_release").put("windowId", windowId)
+            .put("seq", sequence).put("failed", !rendered))
+    }
+
     companion object {
         private const val TAG = "AppTaskHostBridge"
         private const val TYPE_JSON: Byte = 1
         private const val TYPE_FRAME: Byte = 2
+        private const val TYPE_GRAPHICS_OFFER: Byte = 3
+        private const val TYPE_HARDWARE_FRAME: Byte = 4
         private const val MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
     }
 }

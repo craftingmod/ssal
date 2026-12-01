@@ -194,6 +194,46 @@ fn send_with_fds(fd: RawFd, data: &[u8], fds: &[OwnedFd]) -> io::Result<()> {
     Ok(())
 }
 
+// The first app-agent record may carry its graphics socket to the Host relay.
+pub fn forward_app_graphics_offer(src: &UnixStream, dst: &mut UnixStream) -> io::Result<bool> {
+    let Some((first, socket)) = take_app_graphics_offer(src)? else {
+        return Ok(false);
+    };
+    send_with_fds(dst.as_raw_fd(), &[first], socket.as_slice())?;
+    Ok(true)
+}
+
+const GRAPHICS_OFFER: u8 = 3;
+const GRAPHICS_UNAVAILABLE: u8 = 5;
+
+fn take_app_graphics_offer(src: &UnixStream) -> io::Result<Option<(u8, Option<OwnedFd>)>> {
+    let mut first = [0u8; 1];
+    let (n, mut fds) = recv_with_fds(src.as_raw_fd(), &mut first)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    let graphics_socket = first[0] == GRAPHICS_OFFER && fds.len() == 1 && is_unix_seqpacket(&fds[0]);
+    Ok(Some((first[0], if graphics_socket { fds.pop() } else { None })))
+}
+
+fn is_unix_seqpacket(fd: &OwnedFd) -> bool {
+    let mut kind: libc::c_int = 0;
+    let mut size = std::mem::size_of_val(&kind) as libc::socklen_t;
+    let mut peer: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut peer_size = std::mem::size_of_val(&peer) as libc::socklen_t;
+    unsafe {
+        libc::getsockopt(
+            fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_TYPE,
+            (&mut kind as *mut libc::c_int).cast(), &mut size,
+        ) == 0
+            && kind == libc::SOCK_SEQPACKET
+            && libc::getpeername(
+                fd.as_raw_fd(), (&mut peer as *mut libc::sockaddr_storage).cast(), &mut peer_size,
+            ) == 0
+            && peer.ss_family as libc::c_int == libc::AF_UNIX
+    }
+}
+
 fn forward_once(src: &mut UnixStream, dst: &mut UnixStream, pass_fds: bool) -> io::Result<bool> {
     let mut buf = [0u8; BRIDGE_BUF_BYTES];
     if pass_fds {
@@ -213,11 +253,25 @@ fn forward_once(src: &mut UnixStream, dst: &mut UnixStream, pass_fds: bool) -> i
 }
 
 pub fn bridge_streams(
+    left: UnixStream,
+    right: UnixStream,
+    stop: &AtomicBool,
+    pass_fds: bool,
+) -> io::Result<()> {
+    bridge_streams_inner(left, right, stop, pass_fds, false)
+}
+
+fn bridge_streams_inner(
     mut left: UnixStream,
     mut right: UnixStream,
     stop: &AtomicBool,
     pass_fds: bool,
+    app_offer: bool,
 ) -> io::Result<()> {
+    let mut guest_offer_pending = app_offer;
+    let mut host_offer_pending = app_offer;
+    let mut guest_graphics: Option<OwnedFd> = None;
+    let mut host_graphics: Option<OwnedFd> = None;
     let mut fds = [
         libc::pollfd {
             fd: left.as_raw_fd(),
@@ -226,6 +280,11 @@ pub fn bridge_streams(
         },
         libc::pollfd {
             fd: right.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: -1,
             events: libc::POLLIN,
             revents: 0,
         },
@@ -244,11 +303,41 @@ pub fn bridge_streams(
         if rc == 0 {
             continue;
         }
-        if fds[0].revents != 0 && !forward_once(&mut left, &mut right, pass_fds)? {
-            break;
+        if let (Some(input), Some(output), true) = (&guest_graphics, &host_graphics, fds[2].revents != 0) {
+            let mut packet = [0u8; BRIDGE_BUF_BYTES];
+            let (len, handles) = recv_with_fds(input.as_raw_fd(), &mut packet)?;
+            if len == 0 {
+                break;
+            }
+            send_with_fds(output.as_raw_fd(), &packet[..len], &handles)?;
         }
-        if fds[1].revents != 0 && !forward_once(&mut right, &mut left, pass_fds)? {
-            break;
+        if fds[0].revents != 0 {
+            if std::mem::take(&mut guest_offer_pending) {
+                let Some((mut first, socket)) = take_app_graphics_offer(&left)? else { break; };
+                guest_graphics = socket;
+                if first == GRAPHICS_OFFER {
+                    if let (Some(input), Some(_)) = (&guest_graphics, &host_graphics) {
+                        fds[2].fd = input.as_raw_fd();
+                    } else {
+                        first = GRAPHICS_UNAVAILABLE;
+                    }
+                }
+                right.write_all(&[first])?;
+            } else if !forward_once(&mut left, &mut right, pass_fds)? {
+                break;
+            }
+        }
+        if fds[1].revents != 0 {
+            if std::mem::take(&mut host_offer_pending) {
+                let Some((mut first, socket)) = take_app_graphics_offer(&right)? else { break; };
+                host_graphics = socket;
+                if first == GRAPHICS_OFFER && host_graphics.is_none() {
+                    first = GRAPHICS_UNAVAILABLE;
+                }
+                left.write_all(&[first])?;
+            } else if !forward_once(&mut right, &mut left, pass_fds)? {
+                break;
+            }
         }
     }
     Ok(())
@@ -468,7 +557,9 @@ fn spawn_stream_relay(
                             manager.app.package_name, manager.app.uid
                         );
                         if let Err(err) =
-                            bridge_streams(guest_stream, app_stream, &manager.stop, pass_fds)
+                            bridge_streams_inner(
+                                guest_stream, app_stream, &manager.stop, pass_fds, name == "ssal-relayd-app",
+                            )
                         {
                             eprintln!("{name}: bridge ended ({err})");
                         }
@@ -663,6 +754,58 @@ pub fn run_daemon(root: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn seqpacket_pair() -> [OwnedFd; 2] {
+        let mut sockets = [-1; 2];
+        assert_eq!(unsafe {
+            libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sockets.as_mut_ptr())
+        }, 0);
+        sockets.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    #[test]
+    fn app_graphics_offer_forwards_only_connected_seqpacket() {
+        let [channel, _peer] = seqpacket_pair();
+        let (pipe, _writer) = os_pipe_pair();
+        for (fd, expected) in [(channel, 1), (pipe, 0)] {
+            let (guest, relay_in) = UnixStream::pair().unwrap();
+            let (mut relay_out, host) = UnixStream::pair().unwrap();
+            send_with_fds(guest.as_raw_fd(), &[3], &[fd]).unwrap();
+            assert!(forward_app_graphics_offer(&relay_in, &mut relay_out).unwrap());
+            let mut first = [0];
+            let (len, fds) = recv_with_fds(host.as_raw_fd(), &mut first).unwrap();
+            assert_eq!((len, first, fds.len()), (1, [3], expected));
+        }
+    }
+
+    #[test]
+    fn app_graphics_bridge_keeps_endpoints_and_relays_frame_handles() {
+        let (guest, left) = UnixStream::pair().unwrap();
+        let (host, right) = UnixStream::pair().unwrap();
+        let [guest_graphics, input] = seqpacket_pair();
+        let [host_graphics, output] = seqpacket_pair();
+        let worker = thread::spawn(move || bridge_streams_inner(left, right, &AtomicBool::new(false), false, true));
+
+        for (sender, receiver, endpoint) in [(&host, &guest, output), (&guest, &host, input)] {
+            receiver.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            send_with_fds(sender.as_raw_fd(), &[GRAPHICS_OFFER], &[endpoint]).unwrap();
+            let mut first = [0];
+            let (len, handles) = recv_with_fds(receiver.as_raw_fd(), &mut first).unwrap();
+            assert_eq!((len, first, handles.len()), (1, [GRAPHICS_OFFER], 0));
+        }
+
+        let (handle, _writer) = os_pipe_pair();
+        send_with_fds(guest_graphics.as_raw_fd(), b"frame", &[handle]).unwrap();
+        let mut ready = libc::pollfd { fd: host_graphics.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 2000) }, 1);
+        let mut packet = [0; 16];
+        let (len, handles) = recv_with_fds(host_graphics.as_raw_fd(), &mut packet).unwrap();
+        assert_eq!((&packet[..len], handles.len()), (&b"frame"[..], 1));
+
+        drop(guest);
+        drop(host);
+        worker.join().unwrap().unwrap();
+    }
 
     #[test]
     fn bridge_forwards_bytes_and_scm_rights_fds() {

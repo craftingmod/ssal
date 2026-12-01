@@ -66,6 +66,7 @@ const entries: { name: string; path: string; mode: number }[] = [
     "wifi-agent.jar",
     "notification-agent.jar",
     "app-agent.jar",
+    "libssal_app_frames.so",
     "surface-signers.jar",
   ].map((name) => ({
     name: `bin/${name}`,

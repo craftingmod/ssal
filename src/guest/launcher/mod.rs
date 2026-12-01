@@ -1600,19 +1600,18 @@ pub(crate) fn verify(
                 &jar_target,
             )?;
         }
-        if bin.join("app-agent.jar").is_file() {
-            let jar_target = root.join("run/ssal/app-agent.jar");
-            File::create(&jar_target)?;
+        for name in ["app-agent.jar", "libssal_app_frames.so"] {
+            let source = bin.join(name);
+            if !source.is_file() {
+                continue;
+            }
+            let target = root.join("run/ssal").join(name);
+            File::create(&target)?;
             ssal::guest_policy::runtime::set_label(
-                &jar_target,
+                &target,
                 &plan.context("system_file", false)?,
             )?;
-            ssal::guest_policy::runtime::bind_file(
-                mounts,
-                root,
-                &bin.join("app-agent.jar"),
-                &jar_target,
-            )?;
+            ssal::guest_policy::runtime::bind_file(mounts, root, &source, &target)?;
         }
     }
     if system_server_graphics {

@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -223,6 +224,8 @@ struct NativePresenter {
         uint64_t epoch;
         uint64_t seq;
         long long received_ns = 0;
+        std::unique_ptr<std::promise<bool>> local_completion;
+        bool local_drawn = false;
 
         Frame(PresenterPacketHeader header, Buffer buffer, int fence, NativePresenter& owner,
               uint64_t epoch, uint64_t seq)
@@ -231,6 +234,7 @@ struct NativePresenter {
         ~Frame() {
             if (fence >= 0) close(fence);
             if (seq) owner.queue_release(epoch, header.slot, seq, -1);
+            if (local_completion) local_completion->set_value(local_drawn);
         }
     };
 
@@ -353,7 +357,7 @@ struct NativePresenter {
     explicit NativePresenter(std::string addr)
         : socket_addr(std::move(addr)) {
         render_thread = std::thread(&NativePresenter::render_loop, this);
-        rx_thread = std::thread(&NativePresenter::run_loop, this);
+        if (!socket_addr.empty()) rx_thread = std::thread(&NativePresenter::run_loop, this);
     }
 
 
@@ -376,7 +380,7 @@ struct NativePresenter {
         }
         running.store(false, std::memory_order_release);
         wake_receiver();
-        rx_thread.join();
+        if (rx_thread.joinable()) rx_thread.join();
         if (requested_window) ANativeWindow_release(requested_window);
         if (wake_fd >= 0) close(wake_fd);
     }
@@ -611,9 +615,28 @@ struct NativePresenter {
         const uint64_t request = ++surface_request;
         if (!new_window) has_current_frame = false;
         render_cv.notify_one();
-        if (!new_window) {
+        if (!new_window || socket_addr.empty()) {
             render_cv.wait(lock, [&] { return surface_applied >= request; });
         }
+    }
+
+    bool submit_local(Buffer buffer, uint32_t width, uint32_t height) {
+        uint64_t id = 0;
+        AHardwareBuffer_getId(buffer.get(), &id);
+        PresenterPacketHeader header{};
+        header.width = width;
+        header.height = height;
+        header.slot = static_cast<int32_t>(id % 4);
+        auto frame = std::make_unique<Frame>(header, std::move(buffer), -1, *this, 0, 0);
+        frame->local_completion = std::make_unique<std::promise<bool>>();
+        auto completion = frame->local_completion->get_future();
+        {
+            std::lock_guard<std::mutex> lock(render_mutex);
+            if (egl_surface == EGL_NO_SURFACE) return false;
+            mailbox = std::move(frame);
+        }
+        render_cv.notify_one();
+        return completion.get();
     }
 
     enum class DisplayState : jint { Disconnected, Waking, Showing };
@@ -714,6 +737,7 @@ struct NativePresenter {
             const auto frame_requested = frame_request;
             lock.unlock();
             const bool drawn = draw_frame(*frame);
+            frame->local_drawn = drawn;
             frame.reset();
             if (!present_samples.empty()) collect_present_timestamps();
             lock.lock();
@@ -900,6 +924,11 @@ struct NativePresenter {
         auto found = textures.find(frame.header.slot);
         if (found != textures.end()) {
             if (found->second.buffer == frame.buffer) return found->second.texture;
+            uint64_t current_id, cached_id;
+            if (frame.local_completion && AHardwareBuffer_getId(frame.buffer.get(), &current_id) == 0 &&
+                AHardwareBuffer_getId(found->second.buffer.get(), &cached_id) == 0 && current_id == cached_id) {
+                return found->second.texture;
+            }
             destroy_slot(found->second);
             textures.erase(found);
         }
@@ -985,6 +1014,7 @@ struct NativePresenter {
         const auto seq = std::exchange(frame.seq, 0);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         if (seq) export_release(frame, seq);
+        if (frame.local_completion) glFinish();
 
         EGLuint64KHR frame_id = 0;
         const bool track_present = draw_ns && seq && next_frame_id &&
@@ -1531,6 +1561,46 @@ Java_alyac_android_ssalsurface_NativePresenter_nativeDestroy(
     JNIEnv* /* env */, jobject /* thiz */, jlong handle) {
     auto* presenter = reinterpret_cast<NativePresenter*>(handle);
     delete presenter;
+}
+
+JNIEXPORT jlong JNICALL
+Java_alyac_android_ssalsurface_AppTaskHostBridge_nativeCreateFrameRenderer(JNIEnv*, jobject) {
+    return reinterpret_cast<jlong>(new NativePresenter(""));
+}
+
+JNIEXPORT void JNICALL
+Java_alyac_android_ssalsurface_AppTaskHostBridge_nativeSetFrameSurface(
+        JNIEnv* env, jobject, jlong renderer, jobject surface, jint width, jint height) {
+    auto* presenter = reinterpret_cast<NativePresenter*>(renderer);
+    presenter->set_surface(surface ? ANativeWindow_fromSurface(env, surface) : nullptr, width, height);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_alyac_android_ssalsurface_AppTaskHostBridge_nativeReceiveFrame(
+        JNIEnv* env, jobject, jint fd, jlong renderer, jint width, jint height) {
+    pollfd ready{fd, POLLIN, 0};
+    AHardwareBuffer* buffer = nullptr;
+    if (fd < 0 || poll(&ready, 1, 1000) <= 0 || !(ready.revents & POLLIN) ||
+        AHardwareBuffer_recvHandleFromUnixSocket(fd, &buffer) != 0 || !buffer) {
+        jclass error = env->FindClass("java/io/IOException");
+        if (error) env->ThrowNew(error, "Could not receive app frame hardware buffer");
+        return JNI_FALSE;
+    }
+    NativePresenter::Buffer received(buffer, AHardwareBuffer_release);
+    AHardwareBuffer_Desc desc{};
+    AHardwareBuffer_describe(buffer, &desc);
+    if (width <= 0 || height <= 0 || desc.width != static_cast<uint32_t>(width) ||
+        desc.height != static_cast<uint32_t>(height) || desc.layers != 1 ||
+        desc.format != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM ||
+        !(desc.usage & AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE) ||
+        (desc.usage & AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT)) return JNI_FALSE;
+    if (!renderer) return JNI_TRUE;
+    return reinterpret_cast<NativePresenter*>(renderer)->submit_local(std::move(received), desc.width, desc.height);
+}
+
+JNIEXPORT void JNICALL
+Java_alyac_android_ssalsurface_AppTaskHostBridge_nativeDestroyFrameRenderer(JNIEnv*, jobject, jlong renderer) {
+    delete reinterpret_cast<NativePresenter*>(renderer);
 }
 
 } // extern "C"

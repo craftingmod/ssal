@@ -10,6 +10,8 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.hardware.HardwareBuffer;
+import android.hardware.SyncFence;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
@@ -26,6 +28,10 @@ import android.os.Looper;
 import android.os.Parcel;
 import android.os.PowerManager;
 import android.os.ResultReceiver;
+import android.os.ParcelFileDescriptor;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import android.os.SystemClock;
 import android.view.Display;
 import android.view.InputDevice;
@@ -42,11 +48,13 @@ import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -69,6 +77,8 @@ public final class AppAgent {
 
     private static final byte TYPE_JSON = 1;
     private static final byte TYPE_FRAME = 2;
+    private static final byte TYPE_GRAPHICS_OFFER = 3;
+    private static final byte TYPE_HARDWARE_FRAME = 4;
     private static final int MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
     private static final int FRAME_HEADER_BYTES = 18;
     private static final int MAX_WINDOW_ID_BYTES = 0xFFFF;
@@ -106,6 +116,11 @@ public final class AppAgent {
     private Object guestDisplayProvider;
     private final AtomicBoolean cdmApprovalPending = new AtomicBoolean(false);
     private final Object frameWakeLock = new Object();
+    private volatile ParcelFileDescriptor graphicsSocket;
+    private volatile boolean graphicsReady;
+    private boolean graphicsLibraryLoaded;
+
+    private static native boolean sendHardwareFrame(int socket, HardwareBuffer buffer);
     private final Object writeLock = new Object();
     private volatile DataOutputStream activeOut;
     private volatile boolean connectionAlive = false;
@@ -152,7 +167,12 @@ public final class AppAgent {
         volatile int taskId = -1;
         int missingTaskChecks;
         VirtualDisplay virtualDisplay;
-        boolean guestAppDisplay;
+        volatile boolean guestAppDisplay;
+        boolean hardwareFrames = true;
+        boolean reportedReadFailure;
+        Image leasedImage;
+        ImageReader leasedReader;
+        long leasedSequence;
         volatile ImageReader imageReader;
         PowerManager.WakeLock screenWakeLock;
         long frameSeq = 0L;
@@ -467,7 +487,9 @@ public final class AppAgent {
                     }
                     byte[] payload = new byte[len];
                     in.readFully(payload);
-                    if (type == TYPE_JSON) {
+                    if (type == TYPE_GRAPHICS_OFFER && len == 0 && graphicsSocket == null) {
+                        offerGraphicsSocket(socket);
+                    } else if (type == TYPE_JSON) {
                         handleJsonMessage(new String(payload, StandardCharsets.UTF_8));
                     }
                 }
@@ -481,6 +503,7 @@ public final class AppAgent {
                 connectionAlive = false;
                 activeOut = null;
                 cleanupAllWindows();
+                closeGraphicsSocket();
             }
 
             try {
@@ -490,6 +513,45 @@ public final class AppAgent {
                 return;
             }
         }
+    }
+
+    private void offerGraphicsSocket(LocalSocket control) throws IOException {
+        if (Build.VERSION.SDK_INT < 33) return;
+        FileDescriptor local = new FileDescriptor();
+        FileDescriptor remote = new FileDescriptor();
+        try {
+            if (!graphicsLibraryLoaded) {
+                System.load("/run/ssal/libssal_app_frames.so");
+                graphicsLibraryLoaded = true;
+            }
+            Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_SEQPACKET | OsConstants.SOCK_CLOEXEC,
+                    0, local, remote);
+            Os.shutdown(remote, OsConstants.SHUT_WR);
+            Os.shutdown(local, OsConstants.SHUT_RD);
+            control.setFileDescriptorsForSend(new FileDescriptor[]{remote});
+            control.getOutputStream().write(new byte[]{TYPE_GRAPHICS_OFFER, 0, 0, 0, 0});
+            graphicsSocket = ParcelFileDescriptor.dup(local);
+        } catch (ErrnoException | LinkageError | SecurityException e) {
+            System.err.println("GUEST_APP_GRAPHICS_UNAVAILABLE=" + e);
+        } finally {
+            control.setFileDescriptorsForSend(null);
+            closeFd(remote);
+            closeFd(local);
+        }
+    }
+
+    private void closeGraphicsSocket() {
+        graphicsReady = false;
+        ParcelFileDescriptor socket = graphicsSocket;
+        graphicsSocket = null;
+        if (socket != null) {
+            try { socket.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    private static void closeFd(FileDescriptor fd) {
+        if (fd == null || !fd.valid()) return;
+        try { Os.close(fd); } catch (ErrnoException ignored) {}
     }
 
     private void runFrameWriterLoop() {
@@ -520,12 +582,15 @@ public final class AppAgent {
     }
 
     private void sendJson(JSONObject obj) {
+        sendPacket(TYPE_JSON, obj.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void sendPacket(byte type, byte[] bytes) {
         DataOutputStream out = activeOut;
         if (out == null || !connectionAlive) return;
-        byte[] bytes = obj.toString().getBytes(StandardCharsets.UTF_8);
         synchronized (writeLock) {
             try {
-                out.writeByte(TYPE_JSON);
+                out.writeByte(type);
                 out.writeInt(bytes.length);
                 out.write(bytes);
                 out.flush();
@@ -562,6 +627,12 @@ public final class AppAgent {
             JSONObject obj = new JSONObject(raw);
             String op = obj.optString("op", "");
             switch (op) {
+                case "hardware_ready":
+                    graphicsReady = graphicsSocket != null;
+                    break;
+                case "hardware_release":
+                    releaseHardwareFrame(obj);
+                    break;
                 case "list_apps":
                     handleListApps(obj);
                     break;
@@ -910,81 +981,141 @@ public final class AppAgent {
     }
 
     private ImageReader createReaderForWindow(final AppWindow win, int width, int height) {
-        final ImageReader reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
-        reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
-            private boolean reportedReadFailure;
+        final ImageReader reader = graphicsReady
+                ? ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3,
+                        HardwareBuffer.USAGE_CPU_READ_OFTEN | HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
+                : ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
+        reader.setOnImageAvailableListener(r -> captureFrame(win, r), imageHandler);
+        return reader;
+    }
 
-            @Override
-            public void onImageAvailable(ImageReader r) {
-                if (win.closed.get() || win.imageReader != r) return;
-                Image image = null;
-                try {
-                    image = r.acquireLatestImage();
-                    if (image == null) return;
-                    Image.Plane[] planes = image.getPlanes();
-                    if (planes == null || planes.length == 0) return;
+    private void captureFrame(AppWindow win, ImageReader r) {
+        if (r == null || win.closed.get() || win.imageReader != r) return;
+        Image image = null;
+        try {
+            synchronized (win) {
+                if (win.leasedImage != null) return;
+            }
+            image = r.acquireLatestImage();
+            if (image == null) return;
+            if (graphicsReady && win.guestAppDisplay) {
+                synchronized (win) {
+                    if (win.imageReader != r || win.closed.get()) return;
+                    if (win.hardwareFrames && sendHardwareImage(win, r, image)) {
+                        image = null;
+                        return;
+                    }
+                    win.hardwareFrames = false;
+                }
+            }
+            Image.Plane[] planes = image.getPlanes();
+            if (planes == null || planes.length == 0) return;
 
-                    Rect crop = image.getCropRect();
-                    int cropW = crop != null && crop.width() > 0 ? crop.width() : image.getWidth();
-                    int cropH = crop != null && crop.height() > 0 ? crop.height() : image.getHeight();
-                    int cropLeft = crop != null ? crop.left : 0;
-                    int cropTop = crop != null ? crop.top : 0;
+            Rect crop = image.getCropRect();
+            int cropW = crop != null && crop.width() > 0 ? crop.width() : image.getWidth();
+            int cropH = crop != null && crop.height() > 0 ? crop.height() : image.getHeight();
+            int cropLeft = crop != null ? crop.left : 0;
+            int cropTop = crop != null ? crop.top : 0;
 
-                    Image.Plane plane = planes[0];
-                    ByteBuffer buf = plane.getBuffer();
-                    int rowStride = plane.getRowStride();
-                    int pixelStride = plane.getPixelStride();
-                    if (buf == null || cropW <= 0 || cropH <= 0 || pixelStride <= 0) return;
+            Image.Plane plane = planes[0];
+            ByteBuffer buf = plane.getBuffer();
+            int rowStride = plane.getRowStride();
+            int pixelStride = plane.getPixelStride();
+            if (buf == null || cropW <= 0 || cropH <= 0 || pixelStride <= 0) return;
 
-                    byte[] rgba = new byte[cropW * cropH * 4];
-                    if (pixelStride == 4 && rowStride == cropW * 4 && cropLeft == 0 && cropTop == 0) {
-                        buf.rewind();
-                        buf.get(rgba, 0, rgba.length);
+            byte[] rgba = new byte[cropW * cropH * 4];
+            if (pixelStride == 4 && rowStride == cropW * 4 && cropLeft == 0 && cropTop == 0) {
+                buf.rewind();
+                buf.get(rgba, 0, rgba.length);
+            } else {
+                byte[] rowBuf = new byte[rowStride];
+                for (int y = 0; y < cropH; y++) {
+                    int srcOffset = (cropTop + y) * rowStride;
+                    buf.position(srcOffset);
+                    int toRead = Math.min(rowStride, buf.remaining());
+                    buf.get(rowBuf, 0, toRead);
+                    int dstRow = y * cropW * 4;
+                    if (pixelStride == 4) {
+                        System.arraycopy(rowBuf, cropLeft * 4, rgba, dstRow, cropW * 4);
                     } else {
-                        byte[] rowBuf = new byte[rowStride];
-                        for (int y = 0; y < cropH; y++) {
-                            int srcOffset = (cropTop + y) * rowStride;
-                            buf.position(srcOffset);
-                            int toRead = Math.min(rowStride, buf.remaining());
-                            buf.get(rowBuf, 0, toRead);
-                            int dstRow = y * cropW * 4;
-                            if (pixelStride == 4) {
-                                System.arraycopy(rowBuf, cropLeft * 4, rgba, dstRow, cropW * 4);
-                            } else {
-                                for (int x = 0; x < cropW; x++) {
-                                    int s = (cropLeft + x) * pixelStride;
-                                    int d = dstRow + x * 4;
-                                    rgba[d] = rowBuf[s];
-                                    rgba[d + 1] = rowBuf[s + 1];
-                                    rgba[d + 2] = rowBuf[s + 2];
-                                    rgba[d + 3] = rowBuf[s + 3];
-                                }
-                            }
+                        for (int x = 0; x < cropW; x++) {
+                            int s = (cropLeft + x) * pixelStride;
+                            int d = dstRow + x * 4;
+                            rgba[d] = rowBuf[s];
+                            rgba[d + 1] = rowBuf[s + 1];
+                            rgba[d + 2] = rowBuf[s + 2];
+                            rgba[d + 3] = rowBuf[s + 3];
                         }
-                    }
-
-                    long seq = ++win.frameSeq;
-                    if (seq == 1) {
-                        System.out.println("GUEST_APP_FIRST_FRAME windowId=" + win.windowId
-                                + " size=" + cropW + "x" + cropH);
-                    }
-                    win.pendingFrame.set(new FrameData(win.windowId, cropW, cropH, seq, rgba));
-                    synchronized (frameWakeLock) {
-                        frameWakeLock.notifyAll();
-                    }
-                } catch (RuntimeException e) {
-                    if (!reportedReadFailure && !win.closed.get() && win.imageReader == r) {
-                        reportedReadFailure = true;
-                        System.err.println("GUEST_APP_FRAME_READ_ERR windowId=" + win.windowId + ": " + e);
-                    }
-                } finally {
-                    if (image != null) {
-                        try { image.close(); } catch (Throwable ignored) {}
                     }
                 }
             }
-        }, imageHandler);
-        return reader;
+
+            long seq = ++win.frameSeq;
+            if (seq == 1) {
+                System.out.println("GUEST_APP_FIRST_FRAME windowId=" + win.windowId
+                        + " size=" + cropW + "x" + cropH);
+            }
+            win.pendingFrame.set(new FrameData(win.windowId, cropW, cropH, seq, rgba));
+            synchronized (frameWakeLock) {
+                frameWakeLock.notifyAll();
+            }
+        } catch (IOException | RuntimeException e) {
+            if (!win.reportedReadFailure && !win.closed.get() && win.imageReader == r) {
+                win.reportedReadFailure = true;
+                System.err.println("GUEST_APP_FRAME_READ_ERR windowId=" + win.windowId + ": " + e);
+            }
+        } finally {
+            if (image != null) {
+                try { image.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private boolean sendHardwareImage(AppWindow win, ImageReader reader, Image image) throws IOException {
+        ParcelFileDescriptor socket = graphicsSocket;
+        byte[] id = win.windowId.getBytes(StandardCharsets.UTF_8);
+        if (win.closed.get() || socket == null || id.length > 110) return false;
+        Rect crop = image.getCropRect();
+        if (!crop.equals(new Rect(0, 0, image.getWidth(), image.getHeight()))) return false;
+        try (HardwareBuffer buffer = image.getHardwareBuffer(); SyncFence fence = image.getFence()) {
+            if (buffer == null || (fence.isValid() && !fence.await(Duration.ofMillis(50)))) return false;
+            long seq = ++win.frameSeq;
+            ByteBuffer metadata = ByteBuffer.allocate(FRAME_HEADER_BYTES + id.length);
+            metadata.putShort((short) id.length).put(id).putInt(image.getWidth()).putInt(image.getHeight()).putLong(seq);
+            if (!sendHardwareFrame(socket.getFd(), buffer)) return false;
+            win.leasedImage = image;
+            win.leasedReader = reader;
+            win.leasedSequence = seq;
+            sendPacket(TYPE_HARDWARE_FRAME, metadata.array());
+            if (seq == 1) {
+                System.out.println("GUEST_APP_FIRST_FRAME windowId=" + win.windowId
+                        + " size=" + image.getWidth() + "x" + image.getHeight() + " transport=hardware");
+            }
+            return true;
+        }
+    }
+
+    private void releaseHardwareFrame(JSONObject request) {
+        AppWindow win = windows.get(request.optString("windowId"));
+        if (win == null) return;
+        synchronized (win) {
+            if (win.leasedImage == null || win.leasedSequence != request.optLong("seq")) return;
+            closeHardwareLease(win);
+            win.hardwareFrames = !request.optBoolean("failed");
+        }
+        if (request.optBoolean("failed")) {
+            resizeWindowInternal(win, win.width, win.height, win.densityDpi, true);
+        } else {
+            imageHandler.post(() -> captureFrame(win, win.imageReader));
+        }
+    }
+
+    private void closeHardwareLease(AppWindow win) {
+        if (win.leasedImage == null) return;
+        win.leasedImage.close();
+        win.leasedImage = null;
+        if (win.leasedReader != win.imageReader) win.leasedReader.close();
+        win.leasedReader = null;
     }
 
     private void handleResizeWindow(JSONObject req) {
@@ -1015,7 +1146,9 @@ public final class AppAgent {
                 win.virtualDisplay.resize(width, height, dpi);
             }
             if (oldReader != null) {
-                try { oldReader.close(); } catch (Throwable ignored) {}
+                synchronized (win) {
+                    if (oldReader != win.leasedReader) oldReader.close();
+                }
             }
             JSONObject resp = new JSONObject();
             resp.put("op", "window_resized");
@@ -1262,7 +1395,10 @@ public final class AppAgent {
             try { win.virtualDisplay.release(); } catch (Throwable ignored) {}
         }
         if (win.imageReader != null) {
-            try { win.imageReader.close(); } catch (Throwable ignored) {}
+            synchronized (win) {
+                closeHardwareLease(win);
+                try { win.imageReader.close(); } catch (Throwable ignored) {}
+            }
         }
         if (win.screenWakeLock != null && win.screenWakeLock.isHeld()) {
             win.screenWakeLock.release();

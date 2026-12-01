@@ -117,7 +117,7 @@ fn credentials(socket: &UnixStream) -> io::Result<libc::ucred> {
     Ok(creds)
 }
 
-fn connect_host(app: Option<&AllowedApp>) -> io::Result<UnixStream> {
+fn connect_host(app: Option<&AllowedApp>) -> io::Result<(UnixStream, bool)> {
     let relay_sock = ssal::relay::app_socket_path(Path::new(ssal::unix::ROOT));
     match UnixStream::connect(&relay_sock) {
         Ok(stream) => {
@@ -128,7 +128,7 @@ fn connect_host(app: Option<&AllowedApp>) -> io::Result<UnixStream> {
                 ));
             }
             eprintln!("GUEST_APP_RELAY=HOST_CONNECTED route=relayd");
-            Ok(stream)
+            Ok((stream, true))
         }
         Err(relay_err) => {
             let Some(app) = app else {
@@ -143,22 +143,23 @@ fn connect_host(app: Option<&AllowedApp>) -> io::Result<UnixStream> {
                 ));
             }
             eprintln!("GUEST_APP_RELAY=HOST_CONNECTED route=surface");
-            Ok(stream)
+            Ok((stream, false))
         }
     }
 }
 
 fn forward(guest: &mut UnixStream, stop: &UnixStream, app: Option<&AllowedApp>) -> io::Result<()> {
-    let mut host = connect_host(app)?;
+    let (mut host, relay_graphics) = connect_host(app)?;
     host.set_write_timeout(Some(WRITE_TIMEOUT))?;
     guest.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    forward_bidirectional(guest, &mut host, stop)
+    forward_bidirectional(guest, &mut host, stop, relay_graphics)
 }
 
 fn forward_bidirectional(
     guest: &mut UnixStream,
     host: &mut UnixStream,
     stop: &UnixStream,
+    relay_graphics: bool,
 ) -> io::Result<()> {
     let mut fds = [
         libc::pollfd {
@@ -178,6 +179,8 @@ fn forward_bidirectional(
         },
     ];
     let mut buf = vec![0u8; BUF_BYTES];
+    let mut app_offer = relay_graphics;
+    let mut direct_host_first = !relay_graphics;
     loop {
         if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
             if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
@@ -189,6 +192,12 @@ fn forward_bidirectional(
             return Ok(());
         }
         if fds[0].revents != 0 {
+            if std::mem::take(&mut app_offer) {
+                if !ssal::relay::daemon::forward_app_graphics_offer(guest, host)? {
+                    return Ok(());
+                }
+                continue;
+            }
             let n = guest.read(&mut buf)?;
             if n == 0 {
                 return Ok(());
@@ -199,6 +208,9 @@ fn forward_bidirectional(
             let n = host.read(&mut buf)?;
             if n == 0 {
                 return Ok(());
+            }
+            if std::mem::take(&mut direct_host_first) && buf[0] == 3 {
+                buf[0] = 5;
             }
             guest.write_all(&buf[..n])?;
         }
@@ -216,7 +228,7 @@ mod tests {
         let (_stop_tx, stop_rx) = UnixStream::pair().unwrap();
 
         let worker =
-            thread::spawn(move || forward_bidirectional(&mut guest_rx, &mut host_rx, &stop_rx));
+            thread::spawn(move || forward_bidirectional(&mut guest_rx, &mut host_rx, &stop_rx, false));
 
         guest_tx.write_all(b"from-guest\n").unwrap();
         let mut from_guest = [0u8; 11];
