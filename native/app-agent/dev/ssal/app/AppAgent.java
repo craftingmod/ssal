@@ -39,6 +39,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.os.SystemClock;
+import android.os.UserManager;
 import android.util.Base64;
 import android.view.Display;
 import android.view.InputDevice;
@@ -500,8 +501,17 @@ public final class AppAgent {
             System.err.println("GUEST_APP_TASK_LISTENER_UNAVAILABLE=" + e);
         }
         taskHandler.postDelayed(new Runnable() {
+            private boolean userUnlocked;
+
             @Override
             public void run() {
+                if (!userUnlocked) {
+                    UserManager userManager = context.getSystemService(UserManager.class);
+                    if (userManager != null && userManager.isUserUnlocked()) {
+                        userUnlocked = true;
+                        sendJson(new JSONObject(Collections.singletonMap("op", "apps_changed")));
+                    }
+                }
                 checkWindowTasks();
                 taskHandler.postDelayed(this, 750L);
             }

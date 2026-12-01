@@ -663,6 +663,7 @@ internal class AppTaskHostBridge(private val context: Context) {
     private fun handleJson(raw: String) {
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
         when (obj.optString("op")) {
+            "apps_changed" -> requestAppsList()
             "apps_list" -> {
                 val arr = obj.optJSONArray("apps") ?: JSONArray()
                 val parsed = ArrayList<GuestAppInfo>(arr.length())
