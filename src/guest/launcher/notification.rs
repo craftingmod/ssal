@@ -88,7 +88,9 @@ fn serve(listener: UnixListener, stop: UnixStream, agent_pid: u32, app: Option<&
         };
         if credentials(&guest).is_ok_and(|peer| peer.uid == AGENT_UID && peer.pid as u32 == agent_pid)
         {
-            let _ = forward(&mut guest, &stop, app);
+            if let Err(error) = forward(&mut guest, &stop, app) {
+                eprintln!("GUEST_NOTIFICATION_RELAY=ERROR {error}");
+            }
         }
     }
 }
@@ -125,6 +127,7 @@ fn connect_host(app: Option<&AllowedApp>) -> io::Result<UnixStream> {
                     "Notification relay daemon UID mismatch",
                 ));
             }
+            eprintln!("GUEST_NOTIFICATION_RELAY=HOST_CONNECTED route=relayd");
             Ok(stream)
         }
         Err(relay_err) => {
@@ -139,6 +142,7 @@ fn connect_host(app: Option<&AllowedApp>) -> io::Result<UnixStream> {
                     "Host notification UID mismatch",
                 ));
             }
+            eprintln!("GUEST_NOTIFICATION_RELAY=HOST_CONNECTED route=surface");
             Ok(stream)
         }
     }

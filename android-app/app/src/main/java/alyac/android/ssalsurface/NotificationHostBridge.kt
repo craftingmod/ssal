@@ -7,14 +7,19 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Build
 import android.system.Os
 import android.system.OsConstants
+import android.util.Base64
 import android.util.Log
+import android.util.LruCache
 import androidx.core.app.NotificationCompat
+import androidx.core.graphics.drawable.IconCompat
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -41,20 +46,25 @@ internal object GuestNotificationPreferences {
 }
 
 internal sealed interface GuestNotificationEvent {
-    val key: String
+    data class Icon(
+        val hash: String,
+        val data: String,
+    ) : GuestNotificationEvent
 
     data class Post(
-        override val key: String,
+        val key: String,
         val packageName: String,
         val appName: String,
         val title: String,
         val text: String,
         val subText: String,
         val postTime: Long,
+        val smallIconHash: String = "",
+        val largeIconHash: String = "",
     ) : GuestNotificationEvent
 
     data class Remove(
-        override val key: String,
+        val key: String,
     ) : GuestNotificationEvent
 }
 
@@ -66,6 +76,12 @@ internal fun parseGuestNotificationEvent(line: String): GuestNotificationEvent? 
         return null
     }
     val type = obj.optString("type").trim()
+    if (type == "icon") {
+        val hash = obj.optString("hash").trim()
+        val data = obj.optString("data").trim()
+        if (hash.isEmpty() || data.isEmpty()) return null
+        return GuestNotificationEvent.Icon(hash = hash, data = data)
+    }
     val key = obj.optString("key").trim()
     if (key.isEmpty()) return null
     return when (type) {
@@ -81,6 +97,8 @@ internal fun parseGuestNotificationEvent(line: String): GuestNotificationEvent? 
                 text = text,
                 subText = obj.optString("subText").trim(),
                 postTime = obj.optLong("postTime", 0L),
+                smallIconHash = obj.optString("smallIconHash").trim(),
+                largeIconHash = obj.optString("largeIconHash").trim(),
             )
         }
         "remove" -> GuestNotificationEvent.Remove(key = key)
@@ -93,6 +111,7 @@ internal class NotificationHostBridge(private val context: Context) {
     private val path by lazy { File(context.cacheDir, "ssal-notification.sock") }
     private val notifications by lazy { context.getSystemService(NotificationManager::class.java) }
     private val activeTags = ConcurrentHashMap.newKeySet<String>()
+    private val iconCache = LruCache<String, Bitmap>(MAX_ICON_CACHE)
     private var session: LocalSocket? = null
     private var client: LocalSocket? = null
 
@@ -137,6 +156,9 @@ internal class NotificationHostBridge(private val context: Context) {
             session = null
         }
         clearActiveNotifications()
+        synchronized(iconCache) {
+            iconCache.evictAll()
+        }
     }
 
     fun clearActiveNotifications() {
@@ -190,10 +212,25 @@ internal class NotificationHostBridge(private val context: Context) {
         while (synchronized(lock) { session === socket }) {
             val line = reader.readLine() ?: break
             val event = parseGuestNotificationEvent(line) ?: continue
+            Log.d(TAG, "Guest notification event received")
             when (event) {
+                is GuestNotificationEvent.Icon -> cacheIcon(event)
                 is GuestNotificationEvent.Post -> postNotification(event)
                 is GuestNotificationEvent.Remove -> removeNotification(event.key)
             }
+        }
+    }
+
+    private fun cacheIcon(event: GuestNotificationEvent.Icon) {
+        val bytes = try {
+            Base64.decode(event.data, Base64.DEFAULT)
+        } catch (_: IllegalArgumentException) {
+            return
+        }
+        if (bytes.isEmpty()) return
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+        synchronized(iconCache) {
+            iconCache.put(event.hash, bitmap)
         }
     }
 
@@ -209,7 +246,10 @@ internal class NotificationHostBridge(private val context: Context) {
     }
 
     private fun postNotification(event: GuestNotificationEvent.Post) {
-        if (!canPostNotifications()) return
+        if (!canPostNotifications()) {
+            Log.w(TAG, "Guest notification blocked by Host settings or permission")
+            return
+        }
         val openGuest = Intent(context, SurfaceActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -221,8 +261,20 @@ internal class NotificationHostBridge(private val context: Context) {
             if (sourceLabel.isNotBlank() && sourceLabel != contentTitle) add(sourceLabel)
             if (event.subText.isNotBlank()) add(event.subText)
         }
+        val smallBitmap = event.smallIconHash.takeIf { it.isNotEmpty() }?.let { hash ->
+            synchronized(iconCache) { iconCache.get(hash) }
+        }
+        val largeBitmap = event.largeIconHash.takeIf { it.isNotEmpty() }?.let { hash ->
+            synchronized(iconCache) { iconCache.get(hash) }
+        }
         val builder = NotificationCompat.Builder(context, ensureChannel())
-            .setSmallIcon(R.drawable.ssal_mono)
+            .apply {
+                if (smallBitmap != null) {
+                    setSmallIcon(IconCompat.createWithBitmap(smallBitmap))
+                } else {
+                    setSmallIcon(R.drawable.ssal_mono)
+                }
+            }
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setContentTitle(contentTitle)
             .setContentIntent(
@@ -235,6 +287,9 @@ internal class NotificationHostBridge(private val context: Context) {
             )
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
+        if (largeBitmap != null) {
+            builder.setLargeIcon(largeBitmap)
+        }
         if (event.text.isNotBlank()) {
             builder.setContentText(event.text)
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(event.text))
@@ -260,6 +315,7 @@ internal class NotificationHostBridge(private val context: Context) {
         private const val CHANNEL_ID = "ssal_guest_forwarded"
         private const val FORWARDED_NOTIFICATION_ID = 2001
         private const val BOOT_COMPLETE_KEY = "ssal-guest-boot-complete"
+        private const val MAX_ICON_CACHE = 64
 
         fun postBootComplete(context: Context) {
             NotificationHostBridge(context).postBootComplete()

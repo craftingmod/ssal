@@ -5,6 +5,11 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.Bundle;
@@ -12,20 +17,25 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
+import android.util.Base64;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 
@@ -40,9 +50,19 @@ public final class NotificationAgent {
     private static final long SERVICE_WAIT_MS = 500L;
     private static final long RECONNECT_DELAY_MS = 1000L;
     private static final int MAX_ACTIVE_CACHE = 128;
+    private static final int MAX_ICON_CACHE = 64;
+    private static final int SMALL_ICON_MAX_PX = 96;
+    private static final int LARGE_ICON_MAX_PX = 192;
+    private static final int MAX_ICON_BYTES = 32 * 1024;
 
     private final Context context;
     private final Map<String, String> appLabels = new HashMap<>();
+    private final Map<String, String> iconCache = new LinkedHashMap<String, String>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            return size() > MAX_ICON_CACHE;
+        }
+    };
     private final Map<String, String> activePosts = new LinkedHashMap<>();
     private final BlockingQueue<String> queue = new LinkedBlockingQueue<>();
 
@@ -122,26 +142,25 @@ public final class NotificationAgent {
         while (true) {
             try (LocalSocket socket = new LocalSocket()) {
                 socket.connect(new LocalSocketAddress(SOCKET_PATH, LocalSocketAddress.Namespace.FILESYSTEM));
+                System.out.println("GUEST_NOTIFICATION_SOCKET=CONNECTED");
                 BufferedWriter out = new BufferedWriter(
                         new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8)
                 );
                 queue.clear();
+                Set<String> sentIcons = new HashSet<>();
                 List<String> snapshot;
                 synchronized (activePosts) {
                     snapshot = new ArrayList<>(activePosts.values());
                 }
                 for (String line : snapshot) {
-                    out.write(line);
-                    out.write('\n');
+                    writeEventWithIcons(out, line, sentIcons);
                 }
                 out.flush();
                 while (true) {
                     String next = queue.take();
-                    out.write(next);
-                    out.write('\n');
+                    writeEventWithIcons(out, next, sentIcons);
                     while ((next = queue.poll()) != null) {
-                        out.write(next);
-                        out.write('\n');
+                        writeEventWithIcons(out, next, sentIcons);
                     }
                     out.flush();
                 }
@@ -166,6 +185,10 @@ public final class NotificationAgent {
 
         String line = buildPostJson(sbn, key);
         if (line == null) {
+            Notification notification = sbn.getNotification();
+            System.out.println("GUEST_NOTIFICATION=FILTERED flags="
+                    + (notification == null ? -1 : notification.flags)
+                    + " ongoing=" + sbn.isOngoing());
             handleRemoved(sbn);
             return;
         }
@@ -177,6 +200,7 @@ public final class NotificationAgent {
             activePosts.put(key, line);
         }
         queue.offer(line);
+        System.out.println("GUEST_NOTIFICATION=QUEUED");
     }
 
     void handleRemoved(StatusBarNotification sbn) {
@@ -226,6 +250,12 @@ public final class NotificationAgent {
         );
         String pkg = sbn.getPackageName() != null ? sbn.getPackageName() : "";
         String appName = resolveAppName(pkg);
+        String smallIconHash = cacheIcon(loadIconDrawable(notification.getSmallIcon()), SMALL_ICON_MAX_PX, 85);
+        Drawable largeDrawable = loadIconDrawable(notification.getLargeIcon());
+        if (largeDrawable == null && !pkg.isEmpty()) {
+            largeDrawable = loadAppIconDrawable(pkg);
+        }
+        String largeIconHash = cacheIcon(largeDrawable, LARGE_ICON_MAX_PX, 80);
 
         try {
             JSONObject obj = new JSONObject();
@@ -237,9 +267,123 @@ public final class NotificationAgent {
             obj.put("text", text);
             obj.put("subText", subText);
             obj.put("postTime", sbn.getPostTime());
+            if (!smallIconHash.isEmpty()) obj.put("smallIconHash", smallIconHash);
+            if (!largeIconHash.isEmpty()) obj.put("largeIconHash", largeIconHash);
             return obj.toString();
         } catch (JSONException e) {
             return null;
+        }
+    }
+
+    private Drawable loadIconDrawable(Icon icon) {
+        if (icon == null) return null;
+        try {
+            return icon.loadDrawable(context);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private Drawable loadAppIconDrawable(String pkg) {
+        try {
+            return context.getPackageManager().getApplicationIcon(pkg);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private String cacheIcon(Drawable drawable, int maxPx, int quality) {
+        if (drawable == null) return "";
+        Bitmap bitmap = null;
+        boolean created = false;
+        try {
+            int width = drawable.getIntrinsicWidth();
+            int height = drawable.getIntrinsicHeight();
+            if (width <= 0 || height <= 0) {
+                width = maxPx;
+                height = maxPx;
+            }
+            float scale = Math.min(1.0f, (float) maxPx / Math.max(width, height));
+            int outW = Math.max(1, Math.round(width * scale));
+            int outH = Math.max(1, Math.round(height * scale));
+            if (drawable instanceof BitmapDrawable) {
+                Bitmap src = ((BitmapDrawable) drawable).getBitmap();
+                if (src != null && src.getWidth() == outW && src.getHeight() == outH && src.getConfig() == Bitmap.Config.ARGB_8888) {
+                    bitmap = src;
+                }
+            }
+            if (bitmap == null) {
+                bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+                created = true;
+                Canvas canvas = new Canvas(bitmap);
+                drawable.setBounds(0, 0, outW, outH);
+                drawable.draw(canvas);
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            if (!bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality, baos)) {
+                return "";
+            }
+            byte[] bytes = baos.toByteArray();
+            if (bytes.length == 0 || bytes.length > MAX_ICON_BYTES) {
+                return "";
+            }
+            String hash = shortSha256(bytes);
+            String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+            synchronized (iconCache) {
+                iconCache.put(hash, b64);
+            }
+            return hash;
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            if (created && bitmap != null) {
+                bitmap.recycle();
+            }
+        }
+    }
+
+    private static String shortSha256(byte[] bytes) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder sb = new StringBuilder(16);
+            for (int i = 0; i < 8; i++) {
+                sb.append(String.format("%02x", digest[i] & 0xff));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(java.util.Arrays.hashCode(bytes));
+        }
+    }
+
+    private void writeEventWithIcons(BufferedWriter out, String line, Set<String> sentIcons) throws IOException {
+        try {
+            JSONObject obj = new JSONObject(line);
+            if ("post".equals(obj.optString("type"))) {
+                maybeSendIcon(out, obj.optString("smallIconHash", ""), sentIcons);
+                maybeSendIcon(out, obj.optString("largeIconHash", ""), sentIcons);
+            }
+        } catch (JSONException ignored) {
+        }
+        out.write(line);
+        out.write('\n');
+    }
+
+    private void maybeSendIcon(BufferedWriter out, String hash, Set<String> sentIcons) throws IOException {
+        if (hash.isEmpty() || sentIcons.contains(hash)) return;
+        String base64;
+        synchronized (iconCache) {
+            base64 = iconCache.get(hash);
+        }
+        if (base64 == null) return;
+        try {
+            JSONObject iconObj = new JSONObject();
+            iconObj.put("type", "icon");
+            iconObj.put("hash", hash);
+            iconObj.put("data", base64);
+            out.write(iconObj.toString());
+            out.write('\n');
+            sentIcons.add(hash);
+        } catch (JSONException ignored) {
         }
     }
 
@@ -286,6 +430,8 @@ public final class NotificationAgent {
         public void onListenerConnected() {
             try {
                 StatusBarNotification[] active = getActiveNotifications();
+                System.out.println("GUEST_NOTIFICATION_LISTENER=CONNECTED active="
+                        + (active == null ? 0 : active.length));
                 if (active != null) {
                     for (StatusBarNotification sbn : active) {
                         agent.handlePosted(sbn);

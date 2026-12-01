@@ -13,7 +13,7 @@ pub mod native;
 pub mod runtime;
 mod symbols;
 
-const VERSION: u32 = 119;
+const VERSION: u32 = 120;
 
 const HOST_MLS_ATTRIBUTES: &[&str] = &[
     "mlstrustedsubject",
@@ -1988,6 +1988,33 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
         }
     }
     if let Some(shell) = plan.types.get("shell") {
+        // Guest notification agent runs in the shell domain and connects to /run/ssal/notification.sock.
+        for permission in ["read", "write", "getattr", "connectto"] {
+            let rule = format!("allow {shell} ksu unix_stream_socket {{ {permission} }}");
+            if plan.rules.insert(rule.clone()) {
+                native::record(
+                    &mut native_rules,
+                    rule,
+                    1,
+                    1,
+                    &[shell, "ksu", "unix_stream_socket", permission],
+                );
+            }
+        }
+        if let Some(system_file) = plan.types.get("system_file") {
+            for permission in ["read", "write", "getattr"] {
+                let rule = format!("allow {shell} {system_file} sock_file {{ {permission} }}");
+                if plan.rules.insert(rule.clone()) {
+                    native::record(
+                        &mut native_rules,
+                        rule,
+                        1,
+                        1,
+                        &[shell, system_file, "sock_file", permission],
+                    );
+                }
+            }
+        }
         // lshal resolves built-in manager bookkeeping; the HIDL probe also resolves IAllocator.
         for service in [
             "hidl_manager_hwservice",
