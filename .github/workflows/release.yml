@@ -3,6 +3,12 @@ name: Build and publish release
 on:
   push:
     tags: ['**']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and publish
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -18,6 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || '' }}
 
       - name: Build release container
         run: docker build --target ci --tag ssal-builder:ci --file containers/builder/Containerfile containers/builder
@@ -59,10 +66,11 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           release_flags=(--verify-tag --generate-notes)
-          if [[ "$GITHUB_REF_NAME" == v[0-9]*-* ]]; then
+          if [[ "$RELEASE_TAG" == v[0-9]*-* ]]; then
             release_flags+=(--prerelease)
           fi
-          gh release create "${release_flags[@]}" -- "$GITHUB_REF_NAME" \
+          gh release create "${release_flags[@]}" -- "$RELEASE_TAG" \
             out/ssal-surface.apk out/ssal-module.zip
