@@ -1,6 +1,10 @@
 package dev.ssal.app;
 
+import android.app.ActivityManager;
 import android.app.ActivityOptions;
+import android.app.KeyguardManager;
+import android.companion.AssociationInfo;
+import android.companion.CompanionDeviceManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -10,14 +14,18 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.hardware.display.VirtualDisplayConfig;
 import android.media.Image;
 import android.media.ImageReader;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
+import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.Display;
 import android.view.InputDevice;
@@ -34,6 +42,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -44,6 +53,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -67,21 +77,28 @@ public final class AppAgent {
     private static final int MAX_DPI = 640;
     private static final int INJECT_INPUT_EVENT_MODE_ASYNC = 0;
 
+    private static final int VIRTUAL_DISPLAY_FLAG_CAN_SHOW_WITH_INSECURE_KEYGUARD = 1 << 5;
     private static final int VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH = 1 << 6;
     private static final int VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 << 8;
     private static final int VIRTUAL_DISPLAY_FLAG_TRUSTED = 1 << 10;
+    private static final int VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP = 1 << 11;
+    private static final int VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED = 1 << 12;
 
     private final Context context;
     private final DisplayManager displayManager;
+    private final KeyguardManager keyguardManager;
     private final Object inputManager;
     private final Method injectInputEventMethod;
     private final Method setDisplayIdMethod;
     private final Object activityTaskManager;
+    private final Method startActivityAsUserMethod;
     private final Method removeTaskMethod;
     private final HandlerThread imageThread;
     private final Handler imageHandler;
 
     private final ConcurrentHashMap<String, AppWindow> windows = new ConcurrentHashMap<>();
+    private final Object virtualDeviceLock = new Object();
+    private volatile Object virtualDevice;
     private final Object frameWakeLock = new Object();
     private final Object writeLock = new Object();
     private volatile DataOutputStream activeOut;
@@ -128,7 +145,8 @@ public final class AppAgent {
         volatile int displayId;
         volatile int taskId = -1;
         VirtualDisplay virtualDisplay;
-        ImageReader imageReader;
+        volatile ImageReader imageReader;
+        PowerManager.WakeLock screenWakeLock;
         long frameSeq = 0L;
         final AtomicReference<FrameData> pendingFrame = new AtomicReference<>();
         final AtomicBoolean closed = new AtomicBoolean(false);
@@ -163,18 +181,22 @@ public final class AppAgent {
     private AppAgent(
             Context context,
             DisplayManager displayManager,
+            KeyguardManager keyguardManager,
             Object inputManager,
             Method injectInputEventMethod,
             Method setDisplayIdMethod,
             Object activityTaskManager,
+            Method startActivityAsUserMethod,
             Method removeTaskMethod
     ) {
         this.context = context;
         this.displayManager = displayManager;
+        this.keyguardManager = keyguardManager;
         this.inputManager = inputManager;
         this.injectInputEventMethod = injectInputEventMethod;
         this.setDisplayIdMethod = setDisplayIdMethod;
         this.activityTaskManager = activityTaskManager;
+        this.startActivityAsUserMethod = startActivityAsUserMethod;
         this.removeTaskMethod = removeTaskMethod;
         this.imageThread = new HandlerThread("ssal-app-images");
         this.imageThread.start();
@@ -186,12 +208,17 @@ public final class AppAgent {
         try {
             waitForService("activity");
             waitForService(Context.DISPLAY_SERVICE);
+            waitForService("trust");
             IBinder inputBinder = waitForService("input");
 
             Context systemContext = createSystemContext();
             DisplayManager dm = systemContext.getSystemService(DisplayManager.class);
             if (dm == null) {
                 throw new IllegalStateException("DisplayManager unavailable");
+            }
+            KeyguardManager km = systemContext.getSystemService(KeyguardManager.class);
+            if (km == null) {
+                throw new IllegalStateException("KeyguardManager unavailable");
             }
 
             Class<?> inputStub = Class.forName("android.hardware.input.IInputManager$Stub");
@@ -204,24 +231,23 @@ public final class AppAgent {
                 // Best-effort reflection
             }
 
-            Object atm = null;
+            IBinder atmBinder = waitForService("activity_task");
+            Class<?> atmInterface = Class.forName("android.app.IActivityTaskManager");
+            Class<?> atmStub = Class.forName("android.app.IActivityTaskManager$Stub");
+            Object atm = atmStub.getMethod("asInterface", IBinder.class).invoke(null, atmBinder);
+            Method startActivityAsUser = atmInterface.getMethod("startActivityAsUser",
+                    Class.forName("android.app.IApplicationThread"), String.class, String.class,
+                    Intent.class, String.class, IBinder.class, String.class, int.class, int.class,
+                    Class.forName("android.app.ProfilerInfo"), Bundle.class, int.class);
             Method removeTask = null;
             try {
-                Class<?> smClass = Class.forName("android.os.ServiceManager");
-                Method getService = smClass.getMethod("getService", String.class);
-                IBinder atmBinder = (IBinder) getService.invoke(null, "activity_task");
-                if (atmBinder != null) {
-                    Class<?> atmStub = Class.forName("android.app.IActivityTaskManager$Stub");
-                    atm = atmStub.getMethod("asInterface", IBinder.class).invoke(null, atmBinder);
-                    if (atm != null) {
-                        removeTask = atm.getClass().getMethod("removeTask", int.class);
-                    }
-                }
-            } catch (Throwable ignored) {
+                removeTask = atmInterface.getMethod("removeTask", int.class);
+            } catch (NoSuchMethodException ignored) {
                 // Optional task cleanup
             }
 
-            AppAgent agent = new AppAgent(systemContext, dm, inputManager, injectMethod, setDisplayIdMethod, atm, removeTask);
+            AppAgent agent = new AppAgent(systemContext, dm, km, inputManager, injectMethod,
+                    setDisplayIdMethod, atm, startActivityAsUser, removeTask);
             agent.startIoThread();
             System.out.println("GUEST_APP_AGENT=READY");
             System.out.flush();
@@ -254,6 +280,160 @@ public final class AppAgent {
             throw new IllegalStateException("ActivityThread.getSystemContext() returned null");
         }
         return ctx;
+    }
+
+    private boolean isSecurelyLocked() {
+        return keyguardManager.isKeyguardSecure()
+                && (keyguardManager.isKeyguardLocked() || keyguardManager.isDeviceLocked());
+    }
+
+    private int resolveAdjacentFlagIfSupported() {
+        if (Build.VERSION.SDK_INT < 37) {
+            return 0;
+        }
+        try {
+            return DisplayManager.class.getField("VIRTUAL_DISPLAY_FLAG_DEFAULT_GROUP_ADJACENT").getInt(null);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private Object ensureVirtualDevice(boolean alwaysUnlocked) {
+        if (Build.VERSION.SDK_INT < 34) {
+            return null;
+        }
+        Object existing = virtualDevice;
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (virtualDeviceLock) {
+            if (virtualDevice != null) {
+                return virtualDevice;
+            }
+            try {
+                int associationId = ensureCdmAssociation();
+                if (associationId <= 0) {
+                    System.err.println("GUEST_APP_VDM_NO_ASSOC");
+                    return null;
+                }
+                Object vdm = context.getSystemService("virtualdevice");
+                if (vdm == null) {
+                    System.err.println("GUEST_APP_VDM_SERVICE_NULL");
+                    return null;
+                }
+                Class<?> builderClass = Class.forName("android.companion.virtual.VirtualDeviceParams$Builder");
+                Object builder = builderClass.getConstructor().newInstance();
+                try {
+                    builderClass.getMethod("setName", String.class).invoke(builder, "ssal-app-vd");
+                } catch (Throwable ignored) {
+                }
+                if (alwaysUnlocked) {
+                    try {
+                        // LOCK_STATE_ALWAYS_UNLOCKED = 1
+                        builderClass.getMethod("setLockState", int.class).invoke(builder, 1);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                try {
+                    // POLICY_TYPE_RECENTS = 2, DEVICE_POLICY_CUSTOM = 1
+                    builderClass.getMethod("setDevicePolicy", int.class, int.class).invoke(builder, 2, 1);
+                } catch (Throwable ignored) {
+                }
+                Object params = builderClass.getMethod("build").invoke(builder);
+                Class<?> paramsClass = Class.forName("android.companion.virtual.VirtualDeviceParams");
+                Object vd = vdm.getClass()
+                        .getMethod("createVirtualDevice", int.class, paramsClass)
+                        .invoke(vdm, associationId, params);
+                virtualDevice = vd;
+                System.out.println("GUEST_APP_VDM_CREATED assocId=" + associationId);
+                System.out.flush();
+                return vd;
+            } catch (Throwable t) {
+                Throwable cause = t instanceof InvocationTargetException ? t.getCause() : t;
+                System.err.println("GUEST_APP_VDM_INIT_ERR=" + cause);
+                return null;
+            }
+        }
+    }
+
+    private int ensureCdmAssociation() {
+        try {
+            CompanionDeviceManager cdm = context.getSystemService(CompanionDeviceManager.class);
+            if (cdm == null) return -1;
+            for (AssociationInfo association : cdm.getMyAssociations()) {
+                if ("android.app.role.COMPANION_DEVICE_APP_STREAMING".equals(association.getDeviceProfile())) {
+                    return association.getId();
+                }
+            }
+        } catch (Throwable t) {
+            Throwable cause = t instanceof InvocationTargetException ? t.getCause() : t;
+            System.err.println("GUEST_APP_CDM_ERR=" + cause);
+        }
+        return -1;
+    }
+
+    private VirtualDisplay createVdmVirtualDisplay(
+            String name,
+            int width,
+            int height,
+            int dpi,
+            ImageReader reader,
+            int flags,
+            boolean alwaysUnlocked
+    ) {
+        Object vd = ensureVirtualDevice(alwaysUnlocked);
+        if (vd == null) return null;
+        try {
+            VirtualDisplayConfig config = new VirtualDisplayConfig.Builder(name, width, height, dpi)
+                    .setSurface(reader.getSurface())
+                    .setFlags(flags)
+                    .build();
+            Method createMethod = vd.getClass().getMethod(
+                    "createVirtualDisplay",
+                    VirtualDisplayConfig.class,
+                    Executor.class,
+                    VirtualDisplay.Callback.class
+            );
+            return (VirtualDisplay) createMethod.invoke(vd, config, null, null);
+        } catch (Throwable t) {
+            Throwable cause = t instanceof InvocationTargetException ? t.getCause() : t;
+            System.err.println("GUEST_APP_VDM_DISPLAY_ERR=" + cause);
+            return null;
+        }
+    }
+
+    private static int displayGroupId(Display display) {
+        if (display == null) return -1;
+        try {
+            Class<?> infoClass = Class.forName("android.view.DisplayInfo");
+            Object info = infoClass.getConstructor().newInstance();
+            if ((Boolean) Display.class.getMethod("getDisplayInfo", infoClass).invoke(display, info)) {
+                return infoClass.getField("displayGroupId").getInt(info);
+            }
+        } catch (ReflectiveOperationException e) {
+            System.err.println("GUEST_APP_DISPLAY_GROUP_ERR=" + e);
+        }
+        return -1;
+    }
+
+    private void wakeDisplayGroupOnly(Display display) {
+        if (displayGroupId(display) <= 0 || isSecurelyLocked()) return;
+        try {
+            Class<?> smClass = Class.forName("android.os.ServiceManager");
+            IBinder binder = (IBinder) smClass.getMethod("getService", String.class).invoke(null, Context.POWER_SERVICE);
+            if (binder == null) return;
+            Class<?> pmStub = Class.forName("android.os.IPowerManager$Stub");
+            Object pm = pmStub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+            if (pm == null) return;
+            Method wake = Class.forName("android.os.IPowerManager").getMethod("wakeUpWithDisplayId",
+                    long.class, int.class, String.class, String.class, int.class);
+            wake.invoke(pm, SystemClock.uptimeMillis(), 0, "ssal-app-task",
+                    context.getPackageName(), display.getDisplayId());
+        } catch (NoSuchMethodException ignored) {
+            // Older releases start new independent groups awake.
+        } catch (ReflectiveOperationException e) {
+            System.err.println("GUEST_APP_DISPLAY_WAKE_ERR=" + e);
+        }
     }
 
     private void startIoThread() {
@@ -472,18 +652,21 @@ public final class AppAgent {
         }
     }
 
-    private static int clampDim(int val, int fallback) {
-        int v = val > 0 ? val : fallback;
-        if (v < MIN_DIM) v = MIN_DIM;
-        if (v > MAX_DIM) v = MAX_DIM;
-        return v & ~1;
+    private static int[] fitDisplay(int width, int height, int dpi,
+                                    int defaultWidth, int defaultHeight, int defaultDpi) {
+        width = width > 0 ? width : defaultWidth;
+        height = height > 0 ? height : defaultHeight;
+        double scale = Math.min(1.0, (double) MAX_DIM / Math.max(width, height));
+        return new int[] {
+                Math.max(MIN_DIM, (int) Math.round(width * scale) & ~1),
+                Math.max(MIN_DIM, (int) Math.round(height * scale) & ~1),
+                dpi > 0 ? Math.max(MIN_DPI, (int) Math.round(clampDpi(dpi) * scale)) : defaultDpi
+        };
     }
 
     private static int clampDpi(int val) {
         int v = val > 0 ? val : 320;
-        if (v < MIN_DPI) return MIN_DPI;
-        if (v > MAX_DPI) return MAX_DPI;
-        return v;
+        return Math.max(MIN_DPI, Math.min(MAX_DPI, v));
     }
 
     private void handleOpenWindow(JSONObject req) {
@@ -492,9 +675,11 @@ public final class AppAgent {
         String pkg = req.optString("packageName", "");
         String cls = req.optString("className", "");
         int userId = req.optInt("userId", 0);
-        int width = clampDim(req.optInt("width", 720), 720);
-        int height = clampDim(req.optInt("height", 1280), 1280);
-        int dpi = clampDpi(req.optInt("densityDpi", 320));
+        int[] metrics = fitDisplay(req.optInt("width"), req.optInt("height"),
+                clampDpi(req.optInt("densityDpi", 320)), 720, 1280, 320);
+        int width = metrics[0];
+        int height = metrics[1];
+        int dpi = metrics[2];
 
         if (windowId.isEmpty() || pkg.isEmpty() || cls.isEmpty()) {
             sendError("window_error", reqId, windowId, "Missing windowId or component");
@@ -516,7 +701,7 @@ public final class AppAgent {
 
         AppWindow existingById = windows.get(windowId);
         if (existingById != null) {
-            resizeWindowInternal(existingById, width, height, dpi);
+            resizeWindowInternal(existingById, width, height, dpi, false);
             sendWindowOpened(reqId, existingById);
             return;
         }
@@ -533,36 +718,106 @@ public final class AppAgent {
             return;
         }
 
+        if (isSecurelyLocked()) {
+            try {
+                JSONObject resp = new JSONObject();
+                resp.put("op", "window_locked");
+                resp.put("reqId", reqId);
+                resp.put("windowId", windowId);
+                sendJson(resp);
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
+
         final AppWindow win = new AppWindow(windowId, pkg, cls, userId, width, height, dpi);
         ImageReader reader = null;
         VirtualDisplay vd = null;
         try {
             reader = createReaderForWindow(win, width, height);
-            int preferredFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
-                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+            win.imageReader = reader;
+            boolean alwaysUnlocked = !keyguardManager.isKeyguardSecure();
+            int basicFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                    | (alwaysUnlocked ? VIRTUAL_DISPLAY_FLAG_CAN_SHOW_WITH_INSECURE_KEYGUARD : 0);
+            int trustedFlags = basicFlags
                     | VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
                     | VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL
                     | VIRTUAL_DISPLAY_FLAG_TRUSTED;
-            try {
-                vd = displayManager.createVirtualDisplay(
-                        "ssal-app-" + windowId,
-                        width,
-                        height,
-                        dpi,
-                        reader.getSurface(),
-                        preferredFlags
-                );
-            } catch (SecurityException | IllegalArgumentException fallbackEx) {
-                int basicFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
-                        | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
-                vd = displayManager.createVirtualDisplay(
-                        "ssal-app-" + windowId,
-                        width,
-                        height,
-                        dpi,
-                        reader.getSurface(),
-                        basicFlags
-                );
+            int adjacentFlag = resolveAdjacentFlagIfSupported();
+            int preferredFlags;
+            if (Build.VERSION.SDK_INT >= 37 && adjacentFlag != 0) {
+                preferredFlags = trustedFlags | adjacentFlag | (alwaysUnlocked ? VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED : 0);
+            } else {
+                preferredFlags = trustedFlags
+                        | VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP
+                        | (alwaysUnlocked ? VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED : 0);
+            }
+            int usedFlags = trustedFlags;
+            int preferredGroupId = -1;
+            String via = "vdm";
+            vd = createVdmVirtualDisplay(
+                    "ssal-app-" + windowId,
+                    width,
+                    height,
+                    dpi,
+                    reader,
+                    usedFlags,
+                    alwaysUnlocked
+            );
+            if (vd != null) {
+                preferredGroupId = displayGroupId(vd.getDisplay());
+                if (preferredGroupId <= 0) {
+                    vd.release();
+                    vd = null;
+                }
+            }
+            if (vd == null) {
+                via = "dm";
+                usedFlags = preferredFlags;
+                try {
+                    vd = displayManager.createVirtualDisplay(
+                            "ssal-app-" + windowId,
+                            width,
+                            height,
+                            dpi,
+                            reader.getSurface(),
+                            preferredFlags
+                    );
+                    if (vd != null) {
+                        preferredGroupId = displayGroupId(vd.getDisplay());
+                        if (preferredGroupId <= 0) {
+                            // Some builds put OWN_DISPLAY_GROUP in group 0 anyway, where it loses never-blank behavior.
+                            vd.release();
+                            vd = null;
+                        }
+                    }
+                } catch (SecurityException | IllegalArgumentException fallbackEx) {
+                    System.err.println("GUEST_APP_DISPLAY_FLAGS_ERR=" + fallbackEx);
+                }
+            }
+            boolean usedFallback = vd == null;
+            if (usedFallback) {
+                try {
+                    usedFlags = trustedFlags;
+                    vd = displayManager.createVirtualDisplay(
+                            "ssal-app-" + windowId,
+                            width,
+                            height,
+                            dpi,
+                            reader.getSurface(),
+                            trustedFlags
+                    );
+                } catch (SecurityException | IllegalArgumentException basicFallbackEx) {
+                    usedFlags = basicFlags;
+                    vd = displayManager.createVirtualDisplay(
+                            "ssal-app-" + windowId,
+                            width,
+                            height,
+                            dpi,
+                            reader.getSurface(),
+                            basicFlags
+                    );
+                }
             }
 
             if (vd == null || vd.getDisplay() == null) {
@@ -571,9 +826,29 @@ public final class AppAgent {
                 return;
             }
 
-            win.imageReader = reader;
             win.virtualDisplay = vd;
-            win.displayId = vd.getDisplay().getDisplayId();
+            Display display = vd.getDisplay();
+            win.displayId = display.getDisplayId();
+            if (usedFallback) {
+                PowerManager power = context.getSystemService(PowerManager.class);
+                win.screenWakeLock = power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "ssal:app-task");
+                win.screenWakeLock.acquire();
+                if (!power.isInteractive()) {
+                    PowerManager.class.getMethod("wakeUp", long.class, String.class)
+                            .invoke(power, SystemClock.uptimeMillis(), "ssal:app-task");
+                }
+            } else if (display.getState() != Display.STATE_ON) {
+                wakeDisplayGroupOnly(display);
+            }
+            System.out.println("GUEST_APP_VD_CREATED windowId=" + windowId
+                    + " displayId=" + win.displayId
+                    + " via=" + via
+                    + " sdk=" + Build.VERSION.SDK_INT
+                    + " flags=0x" + Integer.toHexString(usedFlags)
+                    + " fallback=" + usedFallback
+                    + " preferredGroupId=" + preferredGroupId
+                    + " state=" + display.getState());
+            System.out.flush();
             windows.put(windowId, win);
 
             Intent launchIntent = new Intent(Intent.ACTION_MAIN);
@@ -583,25 +858,39 @@ public final class AppAgent {
 
             ActivityOptions opts = ActivityOptions.makeBasic();
             opts.setLaunchDisplayId(win.displayId);
-            context.startActivity(launchIntent, opts.toBundle());
+            // The standalone agent has no registered application thread. ATMS checks its Binder UID.
+            int result = (Integer) startActivityAsUserMethod.invoke(activityTaskManager,
+                    null, context.getPackageName(), null, launchIntent, null, null, null,
+                    0, 0, null, opts.toBundle(), userId);
+            if (!(Boolean) ActivityManager.class.getMethod("isStartResultSuccessful", int.class)
+                    .invoke(null, result)) {
+                throw new IllegalStateException("Guest activity start failed (result " + result + ")");
+            }
 
             win.taskId = queryTaskIdForDisplay(win.displayId);
             sendWindowOpened(reqId, win);
         } catch (Throwable t) {
             windows.remove(windowId);
+            if (win.screenWakeLock != null && win.screenWakeLock.isHeld()) {
+                win.screenWakeLock.release();
+            }
             if (vd != null) {
                 try { vd.release(); } catch (Throwable ignored) {}
             }
             if (reader != null) {
                 try { reader.close(); } catch (Throwable ignored) {}
             }
-            sendError("window_error", reqId, windowId, t.getMessage() != null ? t.getMessage() : t.toString());
+            Throwable cause = t instanceof InvocationTargetException ? t.getCause() : t;
+            sendError("window_error", reqId, windowId,
+                    cause.getMessage() != null ? cause.getMessage() : cause.toString());
         }
     }
 
     private ImageReader createReaderForWindow(final AppWindow win, int width, int height) {
         final ImageReader reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
         reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
+            private boolean reportedReadFailure;
+
             @Override
             public void onImageAvailable(ImageReader r) {
                 if (win.closed.get() || win.imageReader != r) return;
@@ -652,12 +941,19 @@ public final class AppAgent {
                     }
 
                     long seq = ++win.frameSeq;
+                    if (seq == 1) {
+                        System.out.println("GUEST_APP_FIRST_FRAME windowId=" + win.windowId
+                                + " size=" + cropW + "x" + cropH);
+                    }
                     win.pendingFrame.set(new FrameData(win.windowId, cropW, cropH, seq, rgba));
                     synchronized (frameWakeLock) {
                         frameWakeLock.notifyAll();
                     }
-                } catch (Throwable ignored) {
-                    // Ignore transient acquire failures during resize/close
+                } catch (RuntimeException e) {
+                    if (!reportedReadFailure && !win.closed.get() && win.imageReader == r) {
+                        reportedReadFailure = true;
+                        System.err.println("GUEST_APP_FRAME_READ_ERR windowId=" + win.windowId + ": " + e);
+                    }
                 } finally {
                     if (image != null) {
                         try { image.close(); } catch (Throwable ignored) {}
@@ -672,14 +968,13 @@ public final class AppAgent {
         String windowId = req.optString("windowId", "");
         AppWindow win = windows.get(windowId);
         if (win == null || win.closed.get()) return;
-        int width = clampDim(req.optInt("width", win.width), win.width);
-        int height = clampDim(req.optInt("height", win.height), win.height);
-        int dpi = clampDpi(req.optInt("densityDpi", win.densityDpi));
-        resizeWindowInternal(win, width, height, dpi);
+        int[] metrics = fitDisplay(req.optInt("width"), req.optInt("height"), req.optInt("densityDpi"),
+                win.width, win.height, win.densityDpi);
+        resizeWindowInternal(win, metrics[0], metrics[1], metrics[2], req.optBoolean("refresh"));
     }
 
-    private void resizeWindowInternal(AppWindow win, int width, int height, int dpi) {
-        if (win.width == width && win.height == height && win.densityDpi == dpi) {
+    private void resizeWindowInternal(AppWindow win, int width, int height, int dpi, boolean refresh) {
+        if (!refresh && win.width == width && win.height == height && win.densityDpi == dpi) {
             return;
         }
         ImageReader oldReader = win.imageReader;
@@ -916,6 +1211,9 @@ public final class AppAgent {
         }
         if (win.imageReader != null) {
             try { win.imageReader.close(); } catch (Throwable ignored) {}
+        }
+        if (win.screenWakeLock != null && win.screenWakeLock.isHeld()) {
+            win.screenWakeLock.release();
         }
 
         if (notifyHost) {

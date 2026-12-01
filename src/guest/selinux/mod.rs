@@ -13,7 +13,7 @@ pub mod native;
 pub mod runtime;
 mod symbols;
 
-const VERSION: u32 = 120;
+const VERSION: u32 = 122;
 
 const HOST_MLS_ATTRIBUTES: &[&str] = &[
     "mlstrustedsubject",

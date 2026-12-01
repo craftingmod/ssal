@@ -100,7 +100,14 @@ pub(super) fn configure_profile(
     key: Option<&str>,
     value: Option<&str>,
 ) -> io::Result<String> {
-    const KEYS: [&str; 5] = ["microg", "adguard_ca", "adguard_proxy", "camera", "mic"];
+    const KEYS: [&str; 6] = [
+        "microg",
+        "adguard_ca",
+        "adguard_proxy",
+        "camera",
+        "mic",
+        "disable_separate_timeouts",
+    ];
     if !valid_image_name(name) || key.is_some_and(|key| !valid_image_name(key)) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -291,7 +298,8 @@ mod tests {
                 "adguard_ca": false,
                 "adguard_proxy": false,
                 "camera": true,
-                "mic": true
+                "mic": true,
+                "disable_separate_timeouts": false
             })
         );
         assert!(configure_profile(&root, "profile1", None, Some("true")).is_err());
@@ -331,6 +339,10 @@ mod tests {
         );
         assert!(configure_profile(&root, "profile1", Some("unknown"), Some("true")).is_err());
         assert_eq!(
+            configure_profile(&root, "profile1", Some("disable_separate_timeouts"), Some("true"))?,
+            "set profile1 disable_separate_timeouts = true"
+        );
+        assert_eq!(
             serde_json::from_str::<serde_json::Value>(&configure_profile(
                 &root, "profile1", None, None
             )?)?,
@@ -339,7 +351,8 @@ mod tests {
                 "adguard_ca": true,
                 "adguard_proxy": true,
                 "camera": false,
-                "mic": false
+                "mic": false,
+                "disable_separate_timeouts": true
             })
         );
         fs::remove_dir_all(root)?;

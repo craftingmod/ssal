@@ -67,7 +67,7 @@ pub(in crate::guest) fn apply_vendor_access(
     Ok(())
 }
 
-const SURFACEFLINGER_GRAPHICS_ACCESS: [(&str, &str, &[&str]); 10] = [
+const MAPPER_LIBRARY_ACCESS: [(&str, &str, &[&str]); 7] = [
     ("vendor_file", "dir", &["search", "getattr", "read", "open"]),
     ("vendor_file", "file", &["read", "open", "getattr", "map", "execute"]),
     ("vendor_hal_file", "dir", &["search", "getattr", "read", "open"]),
@@ -79,6 +79,9 @@ const SURFACEFLINGER_GRAPHICS_ACCESS: [(&str, &str, &[&str]); 10] = [
         &["read", "open", "getattr", "map", "execute"],
     ),
     ("same_process_hal_file", "lnk_file", &["read", "getattr"]),
+];
+
+const GPU_ACCESS: [(&str, &str, &[&str]); 3] = [
     ("vendor_sysfs_kgsl", "dir", &["search", "getattr", "read", "open"]),
     ("vendor_sysfs_kgsl", "file", &["read", "open", "getattr"]),
     (
@@ -98,7 +101,12 @@ fn apply_graphics_client_access(
         .types
         .get(original_domain)
         .ok_or_else(|| io::Error::other(format!("Guest {original_domain} type missing")))?;
-    for (target, class, permissions) in SURFACEFLINGER_GRAPHICS_ACCESS {
+    let gpu_access = if original_domain == "shell" {
+        &[][..]
+    } else {
+        &GPU_ACCESS[..]
+    };
+    for &(target, class, permissions) in MAPPER_LIBRARY_ACCESS.iter().chain(gpu_access) {
         let context = format!("u:object_r:{target}:s0");
         let allowed = || {
             permissions.iter().try_fold(true, |all, permission| {
@@ -128,6 +136,8 @@ pub(in crate::guest) fn apply_surfaceflinger_graphics_access(
     plan: &ssal::guest_policy::Plan,
 ) -> io::Result<()> {
     apply_graphics_client_access(plan, "surfaceflinger")?;
+    // The standalone app agent imports ImageReader buffers in the Guest shell domain.
+    apply_graphics_client_access(plan, "shell")?;
     for domain in [
         "bootanim",
         "mediaswcodec",
@@ -412,10 +422,14 @@ pub(in crate::guest) fn apply_graphics_allocator_access(
         .types
         .get("hal_graphics_allocator_default")
         .ok_or_else(|| io::Error::other("Guest hal_graphics_allocator_default type missing"))?;
-    let _ = plan
+    let sf = plan
         .types
         .get("surfaceflinger")
         .ok_or_else(|| io::Error::other("Guest surfaceflinger type missing"))?;
+    let shell = plan
+        .types
+        .get("shell")
+        .ok_or_else(|| io::Error::other("Guest shell type missing"))?;
     let hwsm = plan
         .types
         .get("hwservicemanager")
@@ -461,6 +475,11 @@ pub(in crate::guest) fn apply_graphics_allocator_access(
         (alloc, hwsm_prop, "file", &["read", "open", "getattr", "map"]),
         (alloc, "dmabuf_system_heap_device", "chr_file", &["read", "open", "ioctl", "getattr"]),
         (alloc, "vendor_dmabuf_system_heap_device", "chr_file", &["read", "open", "ioctl", "getattr"]),
+        (shell, "hal_graphics_mapper_hwservice", "hwservice_manager", &["find"]),
+        (shell, alloc, "binder", &["call", "transfer"]),
+        (alloc, shell, "binder", &["transfer"]),
+        (shell, alloc, "fd", &["use"]),
+        (shell, sf, "fd", &["use"]),
     ];
     let clients: Vec<&str> = [
         "surfaceflinger",
@@ -519,7 +538,7 @@ pub(in crate::guest) fn apply_graphics_allocator_access(
     for (src, dst, class, perms) in rules {
         let src_ctx = format!("u:r:{src}:s0");
         let dst_role = if matches!(class, "binder" | "fd" | "fifo_file")
-            && (dst == "ksu" || dst == hwsm || dst == alloc || clients.contains(&dst))
+            && (dst == "ksu" || dst == hwsm || dst == alloc || dst == sf || dst == shell || clients.contains(&dst))
         {
             "r"
         } else {

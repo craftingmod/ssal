@@ -278,6 +278,7 @@ pub(crate) fn start_property_service(
     host_mount_namespace: &Path,
     initrc: bool,
     camera_enabled: bool,
+    disable_separate_timeouts: bool,
 ) -> io::Result<Service> {
     crate::guest::mount::apex::verify_ready(mounts, root)?;
     // Reuse the established servicemanager view: libselinux rejects an RO root.
@@ -310,13 +311,19 @@ pub(crate) fn start_property_service(
     )?;
     let overrides = runtime.join("guest_build.prop");
     let host_model = host_product_model();
-    let build_props = guest_build_props(
+    let mut build_props = guest_build_props(
         crate::guest::concurrent::graphics::requested(),
         crate::guest::launcher::graphics_system_server_requested(),
         crate::guest::debug_requested(),
         camera_enabled,
         host_model.as_deref(),
     );
+    if disable_separate_timeouts {
+        build_props.push(
+            "persist.sys.com.android.server.display.feature.flags.separate_timeouts-override=false"
+                .into(),
+        );
+    }
     fs::write(&overrides, build_props.join("\n") + "\n")?;
     if !root.join("system/build.prop").is_file() {
         return Err(io::Error::other("Guest /system/build.prop missing"));

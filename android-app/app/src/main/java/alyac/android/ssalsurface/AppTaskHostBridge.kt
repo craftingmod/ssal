@@ -41,6 +41,7 @@ internal data class GuestAppInfo(
 internal enum class AppWindowStatus {
     OPENING,
     OPEN,
+    LOCKED,
     ERROR,
     CLOSED,
 }
@@ -193,6 +194,10 @@ internal object AppTaskRegistry {
 
     fun attachSurface(windowId: String, holder: SurfaceHolder, width: Int, height: Int, densityDpi: Int) {
         activeBridge?.attachSurface(windowId, holder, width, height, densityDpi)
+    }
+
+    fun retryOpenWindow(windowId: String, densityDpi: Int) {
+        activeBridge?.retryOpenWindow(windowId, densityDpi)
     }
 
     fun detachSurface(windowId: String, holder: SurfaceHolder) {
@@ -383,7 +388,9 @@ internal class AppTaskHostBridge(private val context: Context) {
         if (width <= 0 || height <= 0) return
         val target = targets.computeIfAbsent(windowId) { SurfaceTarget() }
         val shouldOpen: Boolean
+        val needsFrame: Boolean
         synchronized(target.lock) {
+            needsFrame = target.opened && target.holder == null
             target.holder = holder
             target.viewWidth = width
             target.viewHeight = height
@@ -404,16 +411,50 @@ internal class AppTaskHostBridge(private val context: Context) {
                 put("densityDpi", densityDpi)
             }
             sendJson(req)
-        } else if (state.displayId > 0 && (state.width != width || state.height != height)) {
+        } else if (state.displayId > 0 && (needsFrame || state.width != width || state.height != height)) {
             val req = JSONObject().apply {
                 put("op", "resize_window")
                 put("windowId", windowId)
                 put("width", width)
                 put("height", height)
                 put("densityDpi", densityDpi)
+                put("refresh", needsFrame)
             }
             sendJson(req)
         }
+    }
+
+    fun retryOpenWindow(windowId: String, densityDpi: Int) {
+        val state = AppTaskRegistry.openWindows.value[windowId] ?: return
+        if (state.status != AppWindowStatus.LOCKED || state.displayId > 0) return
+        val target = targets[windowId] ?: return
+        val width: Int
+        val height: Int
+        val hasValidHolder: Boolean
+        synchronized(target.lock) {
+            hasValidHolder = target.holder?.surface?.isValid == true
+            width = target.viewWidth
+            height = target.viewHeight
+            if (hasValidHolder && width > 0 && height > 0) {
+                target.opened = true
+            }
+        }
+        if (!hasValidHolder || width <= 0 || height <= 0) return
+        AppTaskRegistry.updateWindow(windowId) { cur ->
+            cur.copy(status = AppWindowStatus.OPENING, error = null)
+        }
+        val req = JSONObject().apply {
+            put("op", "open_window")
+            put("reqId", UUID.randomUUID().toString())
+            put("windowId", windowId)
+            put("packageName", state.app.packageName)
+            put("className", state.app.className)
+            put("userId", state.app.userId)
+            put("width", width)
+            put("height", height)
+            put("densityDpi", densityDpi)
+        }
+        sendJson(req)
     }
 
     fun detachSurface(windowId: String, holder: SurfaceHolder) {
@@ -551,6 +592,28 @@ internal class AppTaskHostBridge(private val context: Context) {
                         error = obj.optString("error", "Failed to open app window"),
                     )
                 }
+            }
+            "window_locked" -> {
+                val windowId = obj.optString("windowId")
+                targets[windowId]?.let { target ->
+                    synchronized(target.lock) {
+                        target.opened = false
+                    }
+                }
+                AppTaskRegistry.updateWindow(windowId) { cur ->
+                    cur.copy(
+                        status = AppWindowStatus.LOCKED,
+                        error = null,
+                    )
+                }
+            }
+            "guest_unlocked" -> {
+                val densityDpi = context.resources.displayMetrics.densityDpi
+                AppTaskRegistry.openWindows.value.values
+                    .filter { it.status == AppWindowStatus.LOCKED }
+                    .forEach { win ->
+                        retryOpenWindow(win.windowId, densityDpi)
+                    }
             }
             "window_closed" -> {
                 val windowId = obj.optString("windowId")

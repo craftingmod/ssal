@@ -1667,7 +1667,8 @@ pub(crate) fn verify(
     let mut property_service = None;
     let mut shell_environment = None;
     let mut input_relay = None;
-    let (profile_camera_enabled, profile_mic_enabled) = read_media_config(profile_dir)?;
+    let (profile_camera_enabled, profile_mic_enabled, disable_separate_timeouts) =
+        read_runtime_config(profile_dir)?;
     let camera_enabled = profile_camera_enabled
         && system_server_graphics
         && bin.join("ssal-virtual-audio").is_file()
@@ -1683,6 +1684,7 @@ pub(crate) fn verify(
                 host_mount_namespace,
                 use_initrc,
                 camera_enabled,
+                disable_separate_timeouts,
             )?);
             crate::guest::mount::seal_system(root)?;
             shell_environment = Some(crate::guest::environment::Published::new(
@@ -3419,23 +3421,25 @@ fn default_true() -> bool {
     true
 }
 
-fn read_media_config(profile_dir: &Path) -> io::Result<(bool, bool)> {
+fn read_runtime_config(profile_dir: &Path) -> io::Result<(bool, bool, bool)> {
     #[derive(serde::Deserialize)]
-    struct MediaProfile {
+    struct RuntimeProfile {
         #[serde(default = "default_true")]
         camera: bool,
         #[serde(default = "default_true")]
         mic: bool,
+        #[serde(default)]
+        disable_separate_timeouts: bool,
     }
 
     let bytes = match fs::read(profile_dir.join("profile.json")) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((true, true)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((true, true, false)),
         Err(err) => return Err(err),
     };
-    let parsed: MediaProfile = serde_json::from_slice(&bytes)
+    let parsed: RuntimeProfile = serde_json::from_slice(&bytes)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    Ok((parsed.camera, parsed.mic))
+    Ok((parsed.camera, parsed.mic, parsed.disable_separate_timeouts))
 }
 
 #[cfg(test)]
@@ -3860,18 +3864,20 @@ mod tests {
     }
 
     #[test]
-    fn media_config_defaults_to_true_and_respects_false() -> io::Result<()> {
+    fn runtime_config_preserves_defaults_and_reads_profile_overrides() -> io::Result<()> {
         let dir = std::env::temp_dir().join(format!("ssal-media-cfg-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
-        assert_eq!(read_media_config(&dir)?, (true, true));
+        assert_eq!(read_runtime_config(&dir)?, (true, true, false));
         fs::write(dir.join("profile.json"), br#"{"version":3,"name":"p"}"#)?;
-        assert_eq!(read_media_config(&dir)?, (true, true));
+        assert_eq!(read_runtime_config(&dir)?, (true, true, false));
         fs::write(
             dir.join("profile.json"),
             br#"{"version":3,"name":"p","camera":false,"mic":false}"#,
         )?;
-        assert_eq!(read_media_config(&dir)?, (false, false));
+        assert_eq!(read_runtime_config(&dir)?, (false, false, false));
+        fs::write(dir.join("profile.json"), br#"{"disable_separate_timeouts":true}"#)?;
+        assert_eq!(read_runtime_config(&dir)?, (true, true, true));
         fs::remove_dir_all(&dir)?;
         Ok(())
     }

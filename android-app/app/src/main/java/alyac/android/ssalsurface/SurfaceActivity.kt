@@ -129,7 +129,9 @@ class SurfaceActivity : AppCompatActivity(), SurfaceHolder.Callback {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    nativePresenter?.sendKey(KeyEvent.KEYCODE_SLEEP, SystemClock.uptimeMillis())
+                    if (AppTaskRegistry.openWindows.value.isEmpty()) {
+            nativePresenter?.sendKey(KeyEvent.KEYCODE_SLEEP, SystemClock.uptimeMillis())
+        }
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     if (resumed) wakeDisplay()
@@ -227,7 +229,9 @@ class SurfaceActivity : AppCompatActivity(), SurfaceHolder.Callback {
         resumed = false
         vsyncHandler.removeCallbacks(sampleVsync)
         Choreographer.getInstance().removeVsyncCallback(vsyncCallback)
-        nativePresenter?.sendKey(KeyEvent.KEYCODE_SLEEP, SystemClock.uptimeMillis())
+        if (AppTaskRegistry.openWindows.value.isEmpty()) {
+            nativePresenter?.sendKey(KeyEvent.KEYCODE_SLEEP, SystemClock.uptimeMillis())
+        }
         canvasReady = false
         observer?.stopWatching()
         observer = null

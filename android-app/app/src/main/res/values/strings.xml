@@ -199,6 +199,8 @@
     <string name="profile_detail_apps_title">Launch Guest Apps</string>
     <string name="profile_detail_apps_summary">Open individual Guest apps in separate Host tasks</string>
     <string name="app_task_opening">Starting Guest app…</string>
+    <string name="app_task_guest_locked">Guest OS is locked. Unlock it in Workspace to continue.</string>
+    <string name="app_task_unlock_in_workspace">Unlock in Workspace</string>
     <string name="app_task_error_generic">Failed to open Guest app window.</string>
     <string name="app_task_open_workspace">Open Workspace</string>
     <string name="app_task_close">Close</string>
