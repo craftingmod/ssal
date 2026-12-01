@@ -190,6 +190,7 @@ internal fun AppsScreen(
                                     AppWindowStatus.OPENING -> stringResource(R.string.app_task_opening)
                                     AppWindowStatus.OPEN -> "${win.width}×${win.height} · Display ${win.displayId}"
                                     AppWindowStatus.LOCKED -> stringResource(R.string.app_task_guest_locked)
+                                    AppWindowStatus.CDM_PENDING -> stringResource(R.string.app_task_cdm_pending)
                                     AppWindowStatus.ERROR -> win.error ?: stringResource(R.string.app_task_error_generic)
                                     AppWindowStatus.CLOSED -> stringResource(R.string.app_task_close)
                                 }

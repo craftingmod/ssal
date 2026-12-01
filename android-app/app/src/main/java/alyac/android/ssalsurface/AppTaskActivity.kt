@@ -128,6 +128,12 @@ class AppTaskActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             workspaceButton.text = getString(R.string.app_task_unlock_in_workspace)
                             actionsRow.isVisible = true
                         }
+                        AppWindowStatus.CDM_PENDING -> {
+                            overlayView.isVisible = true
+                            statusLabel.text = getString(R.string.app_task_cdm_pending)
+                            workspaceButton.text = getString(R.string.app_task_open_workspace)
+                            actionsRow.isVisible = true
+                        }
                         AppWindowStatus.ERROR -> {
                             overlayView.isVisible = true
                             statusLabel.text = state.error ?: getString(R.string.app_task_error_generic)
@@ -146,7 +152,9 @@ class AppTaskActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onResume() {
         super.onResume()
         val state = if (windowId.isNotEmpty()) AppTaskRegistry.openWindows.value[windowId] else null
-        if (state?.status == AppWindowStatus.LOCKED && surfaceWidth > 0 && surfaceHeight > 0) {
+        if ((state?.status == AppWindowStatus.LOCKED || state?.status == AppWindowStatus.CDM_PENDING) &&
+            surfaceWidth > 0 && surfaceHeight > 0
+        ) {
             AppTaskRegistry.retryOpenWindow(windowId, resources.displayMetrics.densityDpi)
         }
     }

@@ -4,10 +4,12 @@ import android.app.ActivityManager;
 import android.app.ActivityOptions;
 import android.app.KeyguardManager;
 import android.companion.AssociationInfo;
+import android.companion.AssociationRequest;
 import android.companion.CompanionDeviceManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentSender;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.PixelFormat;
@@ -53,8 +55,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -99,6 +104,8 @@ public final class AppAgent {
     private final ConcurrentHashMap<String, AppWindow> windows = new ConcurrentHashMap<>();
     private final Object virtualDeviceLock = new Object();
     private volatile Object virtualDevice;
+    private final AtomicInteger cachedCdmAssocId = new AtomicInteger(-1);
+    private final AtomicBoolean cdmApprovalPending = new AtomicBoolean(false);
     private final Object frameWakeLock = new Object();
     private final Object writeLock = new Object();
     private volatile DataOutputStream activeOut;
@@ -356,20 +363,115 @@ public final class AppAgent {
         }
     }
 
+    private static boolean isSupportedVdmProfile(String profile) {
+        return AssociationRequest.DEVICE_PROFILE_APP_STREAMING.equals(profile)
+                || AssociationRequest.DEVICE_PROFILE_NEARBY_DEVICE_STREAMING.equals(profile)
+                || AssociationRequest.DEVICE_PROFILE_COMPUTER.equals(profile)
+                || AssociationRequest.DEVICE_PROFILE_AUTOMOTIVE_PROJECTION.equals(profile);
+    }
+
     private int ensureCdmAssociation() {
+        int cached = cachedCdmAssocId.get();
+        if (cached > 0) {
+            return cached;
+        }
         try {
             CompanionDeviceManager cdm = context.getSystemService(CompanionDeviceManager.class);
             if (cdm == null) return -1;
             for (AssociationInfo association : cdm.getMyAssociations()) {
-                if ("android.app.role.COMPANION_DEVICE_APP_STREAMING".equals(association.getDeviceProfile())) {
+                if (isSupportedVdmProfile(association.getDeviceProfile())) {
+                    cachedCdmAssocId.set(association.getId());
+                    cdmApprovalPending.set(false);
                     return association.getId();
                 }
             }
+            return createCdmAssociation(cdm);
         } catch (Throwable t) {
             Throwable cause = t instanceof InvocationTargetException ? t.getCause() : t;
             System.err.println("GUEST_APP_CDM_ERR=" + cause);
         }
         return -1;
+    }
+
+    private int createCdmAssociation(CompanionDeviceManager cdm) {
+        if (Build.VERSION.SDK_INT < 33) {
+            return -1;
+        }
+        try {
+            AssociationRequest request = new AssociationRequest.Builder()
+                    .setDeviceProfile(AssociationRequest.DEVICE_PROFILE_APP_STREAMING)
+                    .setDisplayName("SSAL App Streaming")
+                    .setSelfManaged(true)
+                    .build();
+            final CountDownLatch latch = new CountDownLatch(1);
+            final AtomicInteger assocId = new AtomicInteger(-1);
+            Executor directExecutor = new Executor() {
+                @Override
+                public void execute(Runnable command) {
+                    command.run();
+                }
+            };
+            cdm.associate(request, directExecutor, new CompanionDeviceManager.Callback() {
+                @Override
+                public void onAssociationCreated(AssociationInfo associationInfo) {
+                    cdmApprovalPending.set(false);
+                    if (associationInfo != null && isSupportedVdmProfile(associationInfo.getDeviceProfile())) {
+                        int id = associationInfo.getId();
+                        cachedCdmAssocId.set(id);
+                        assocId.set(id);
+                        System.out.println("GUEST_APP_CDM_CREATED assocId=" + id
+                                + " profile=" + associationInfo.getDeviceProfile());
+                        System.out.flush();
+                        try {
+                            JSONObject approved = new JSONObject();
+                            approved.put("op", "cdm_approved");
+                            approved.put("associationId", id);
+                            sendJson(approved);
+                        } catch (Throwable ignored) {
+                        }
+                    } else {
+                        System.err.println("GUEST_APP_CDM_BAD_PROFILE="
+                                + (associationInfo != null ? associationInfo.getDeviceProfile() : "null"));
+                    }
+                    latch.countDown();
+                }
+
+                @Override
+                public void onAssociationPending(IntentSender intentSender) {
+                    System.err.println("GUEST_APP_CDM_PENDING");
+                    if (intentSender != null) {
+                        try {
+                            Intent fillIn = new Intent();
+                            fillIn.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            intentSender.sendIntent(context, 0, fillIn, null, null);
+                            cdmApprovalPending.set(true);
+                            System.out.println("GUEST_APP_CDM_PROMPT_SENT");
+                            System.out.flush();
+                        } catch (Throwable sendErr) {
+                            cdmApprovalPending.set(false);
+                            System.err.println("GUEST_APP_CDM_SEND_ERR=" + sendErr);
+                        }
+                    }
+                    latch.countDown();
+                }
+
+                @Override
+                public void onFailure(CharSequence error) {
+                    cdmApprovalPending.set(false);
+                    System.err.println("GUEST_APP_CDM_FAIL msg=" + error);
+                    latch.countDown();
+                }
+            });
+            if (!latch.await(5, TimeUnit.SECONDS)) {
+                System.err.println("GUEST_APP_CDM_TIMEOUT");
+            }
+            return assocId.get();
+        } catch (Throwable t) {
+            cdmApprovalPending.set(false);
+            Throwable cause = t instanceof InvocationTargetException ? t.getCause() : t;
+            System.err.println("GUEST_APP_CDM_CREATE_ERR=" + cause);
+            return -1;
+        }
     }
 
     private VirtualDisplay createVdmVirtualDisplay(
@@ -770,6 +872,22 @@ public final class AppAgent {
                     vd.release();
                     vd = null;
                 }
+            }
+            if (vd == null && cdmApprovalPending.get()) {
+                try {
+                    reader.close();
+                } catch (Throwable ignored) {
+                }
+                win.imageReader = null;
+                try {
+                    JSONObject resp = new JSONObject();
+                    resp.put("op", "window_cdm_pending");
+                    resp.put("reqId", reqId);
+                    resp.put("windowId", windowId);
+                    sendJson(resp);
+                } catch (Throwable ignored) {
+                }
+                return;
             }
             if (vd == null) {
                 via = "dm";

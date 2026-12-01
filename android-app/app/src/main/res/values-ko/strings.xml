@@ -66,6 +66,7 @@
     <string name="profile_detail_apps_summary">개별 Guest 앱을 별도 Host 창(Task)으로 실행합니다</string>
     <string name="app_task_opening">Guest 앱을 여는 중…</string>
     <string name="app_task_guest_locked">Guest OS가 잠겨 있습니다. Workspace에서 잠금을 해제해 주세요.</string>
+    <string name="app_task_cdm_pending">Guest Workspace에서 Companion Device 앱 스트리밍 권한을 승인해 주세요.</string>
     <string name="app_task_unlock_in_workspace">Workspace에서 잠금 해제</string>
     <string name="app_task_error_generic">Guest 앱 창을 열지 못했습니다.</string>
     <string name="app_task_open_workspace">Workspace 열기</string>

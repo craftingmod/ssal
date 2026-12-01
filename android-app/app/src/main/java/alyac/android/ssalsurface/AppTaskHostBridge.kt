@@ -42,6 +42,7 @@ internal enum class AppWindowStatus {
     OPENING,
     OPEN,
     LOCKED,
+    CDM_PENDING,
     ERROR,
     CLOSED,
 }
@@ -426,7 +427,7 @@ internal class AppTaskHostBridge(private val context: Context) {
 
     fun retryOpenWindow(windowId: String, densityDpi: Int) {
         val state = AppTaskRegistry.openWindows.value[windowId] ?: return
-        if (state.status != AppWindowStatus.LOCKED || state.displayId > 0) return
+        if ((state.status != AppWindowStatus.LOCKED && state.status != AppWindowStatus.CDM_PENDING) || state.displayId > 0) return
         val target = targets[windowId] ?: return
         val width: Int
         val height: Int
@@ -607,10 +608,32 @@ internal class AppTaskHostBridge(private val context: Context) {
                     )
                 }
             }
+            "window_cdm_pending" -> {
+                val windowId = obj.optString("windowId")
+                targets[windowId]?.let { target ->
+                    synchronized(target.lock) {
+                        target.opened = false
+                    }
+                }
+                AppTaskRegistry.updateWindow(windowId) { cur ->
+                    cur.copy(
+                        status = AppWindowStatus.CDM_PENDING,
+                        error = null,
+                    )
+                }
+            }
             "guest_unlocked" -> {
                 val densityDpi = context.resources.displayMetrics.densityDpi
                 AppTaskRegistry.openWindows.value.values
                     .filter { it.status == AppWindowStatus.LOCKED }
+                    .forEach { win ->
+                        retryOpenWindow(win.windowId, densityDpi)
+                    }
+            }
+            "cdm_approved" -> {
+                val densityDpi = context.resources.displayMetrics.densityDpi
+                AppTaskRegistry.openWindows.value.values
+                    .filter { it.status == AppWindowStatus.CDM_PENDING }
                     .forEach { win ->
                         retryOpenWindow(win.windowId, densityDpi)
                     }
