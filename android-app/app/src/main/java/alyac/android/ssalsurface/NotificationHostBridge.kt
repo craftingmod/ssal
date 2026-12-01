@@ -268,6 +268,7 @@ internal class NotificationHostBridge(private val context: Context) {
             synchronized(iconCache) { iconCache.get(hash) }
         }
         val builder = NotificationCompat.Builder(context, ensureChannel())
+            .setGroup(GROUP_KEY)
             .apply {
                 if (smallBitmap != null) {
                     setSmallIcon(IconCompat.createWithBitmap(smallBitmap))
@@ -313,6 +314,7 @@ internal class NotificationHostBridge(private val context: Context) {
     companion object {
         private const val TAG = "SsalNotifBridge"
         private const val CHANNEL_ID = "ssal_guest_forwarded"
+        private const val GROUP_KEY = "ssal_guest_forwarded"
         private const val FORWARDED_NOTIFICATION_ID = 2001
         private const val BOOT_COMPLETE_KEY = "ssal-guest-boot-complete"
         private const val MAX_ICON_CACHE = 64

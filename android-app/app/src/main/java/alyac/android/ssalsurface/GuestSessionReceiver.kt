@@ -49,6 +49,7 @@ internal object GuestSessionNotifications {
     const val FAILURE_ID = 1002
     const val STALE_ID = 1003
     private const val CHANNEL = "ssal_guest_session"
+    private const val GROUP_KEY = "ssal_guest_session"
 
     fun channel(context: Context): String {
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(
@@ -76,6 +77,7 @@ internal object GuestSessionNotifications {
         }
         val notification = NotificationCompat.Builder(context, channel(context))
             .setSmallIcon(R.mipmap.ic_launcher)
+            .setGroup(GROUP_KEY)
             .setContentTitle(context.getString(title))
             .setContentText(statusParts.takeIf { it.isNotEmpty() }?.joinToString(" • "))
             .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
