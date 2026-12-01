@@ -178,4 +178,7 @@
     <string name="module_dialog_mismatch_message">Installed SSAL version (%1$s) does not match app version (%2$s). To work properly, export and install ssal-module.zip in KernelSU, then register this app as the manager app in the module settings.</string>
     <string name="module_dialog_later">Later</string>
     <string name="module_dialog_export_zip">Export ZIP</string>
+    <string name="guest_forwarded_channel">Guest OS notifications</string>
+    <string name="settings_forward_notifications_title">Forward Guest notifications</string>
+    <string name="settings_forward_notifications_summary">Show notifications from Guest OS apps on the Host</string>
 </resources>

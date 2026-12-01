@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import alyac.android.ssalsurface.GuestNotificationPreferences
 import alyac.android.ssalsurface.GuestSessionService
 import alyac.android.ssalsurface.R
 import alyac.android.ssalsurface.SsalCliBridge
@@ -49,6 +50,7 @@ internal fun SettingsScreen(
     val hasCamera = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     val hasLocalNet = GuestSessionService.hasLocalNetworkPermission(context)
     var ssalVersion by remember { mutableStateOf<String?>(null) }
+    var forwardNotifications by remember { mutableStateOf(GuestNotificationPreferences.isEnabled(context)) }
     var exportingModule by remember { mutableStateOf(false) }
     var exportStatus by remember { mutableStateOf<String?>(null) }
 
@@ -164,6 +166,15 @@ internal fun SettingsScreen(
                             if (hasCamera) "ON" else "OFF",
                             if (hasLocalNet) "ON" else "OFF",
                         ),
+                    )
+                    SuperSwitch(
+                        checked = forwardNotifications,
+                        onCheckedChange = { enabled ->
+                            forwardNotifications = enabled
+                            GuestNotificationPreferences.setEnabled(context, enabled)
+                        },
+                        title = stringResource(R.string.settings_forward_notifications_title),
+                        summary = stringResource(R.string.settings_forward_notifications_summary),
                     )
                 }
             }

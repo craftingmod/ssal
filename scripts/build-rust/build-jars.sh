@@ -27,3 +27,9 @@ javac --release 8 -classpath "$android_jar" -d "$wifi_stubs" native/wifi-agent/s
 javac --release 8 -classpath "$android_jar:$wifi_stubs" -d "$wifi_classes" native/wifi-agent/dev/ssal/net/WifiAgent.java
 java -cp "$d8" com.android.tools.r8.D8 --min-api 30 --output "out/bin/wifi-agent.jar" "$wifi_classes"/dev/ssal/net/*.class
 unzip -l "out/bin/wifi-agent.jar" | grep -q classes.dex
+
+notif_classes="out/jar-classes/notification-agent"
+rm -rf "$notif_classes" && mkdir -p "$notif_classes"
+javac --release 8 -classpath "$android_jar" -d "$notif_classes" native/notification-agent/dev/ssal/notification/NotificationAgent.java
+java -cp "$d8" com.android.tools.r8.D8 --min-api 30 --output "out/bin/notification-agent.jar" "$notif_classes"/dev/ssal/notification/*.class
+unzip -l "out/bin/notification-agent.jar" | grep -q classes.dex

@@ -1,6 +1,7 @@
 //! Disposable Guest service launcher; shared PID namespace is intentional.
 mod camera;
 mod microphone;
+mod notification;
 mod net;
 use crate::diagnostics::launcher::{
     fork_probe, system_server_preflight, system_server_runtime_sid,
@@ -1584,6 +1585,20 @@ pub(crate) fn verify(
                 &jar_target,
             )?;
         }
+        if bin.join("notification-agent.jar").is_file() {
+            let jar_target = root.join("run/ssal/notification-agent.jar");
+            File::create(&jar_target)?;
+            ssal::guest_policy::runtime::set_label(
+                &jar_target,
+                &plan.context("system_file", false)?,
+            )?;
+            ssal::guest_policy::runtime::bind_file(
+                mounts,
+                root,
+                &bin.join("notification-agent.jar"),
+                &jar_target,
+            )?;
+        }
     }
     if system_server_graphics {
         let target = root.join(hwbinder::COMPOSER.trim_start_matches('/'));
@@ -1916,6 +1931,7 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
             .transpose()?;
         let mut boot_services = Vec::new();
         let mut _microphone = None;
+        let mut _notification = None;
         let mut _camera = None;
         if start_system_server || adbd_enabled || installd_probe || phase6a {
             prepare_initrc_directories(root)?;
@@ -2395,6 +2411,43 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                     &wifi_env,
                 )?);
             }
+            let mut notification_agent: Option<Service> = None;
+            let notif_relay_app = surface.as_ref().map(|s| s.app.clone());
+            if start_system_server
+                && bin.join("notification-agent.jar").is_file()
+                && (notif_relay_app.is_some()
+                    || ssal::relay::notification_socket_path(Path::new(ssal::unix::ROOT)).exists())
+            {
+                let mut notif_env = vec![
+                    ("BOOTCLASSPATH", classpaths.boot.as_str()),
+                    ("SYSTEMSERVERCLASSPATH", classpaths.system_server.as_str()),
+                    ("CLASSPATH", "/run/ssal/notification-agent.jar"),
+                    (
+                        "LD_LIBRARY_PATH",
+                        "/run/ssal:/apex/com.android.adbd/lib64:/system/lib64:/apex/com.android.os.statsd/lib64:/apex/com.android.i18n/lib64",
+                    ),
+                ];
+                if let Some(classpath) = classpaths.dex2oat.as_deref() {
+                    notif_env.push(("DEX2OATBOOTCLASSPATH", classpath));
+                }
+                let svc = Service::start(
+                    root,
+                    "/system/bin/sh",
+                    &[
+                        "-c",
+                        "exec /system/bin/app_process64 /system/bin --nice-name=ssal-notification-agent dev.ssal.notification.NotificationAgent",
+                    ],
+                    "notification-agent",
+                    1000,
+                    None,
+                    &notif_env,
+                )?;
+                match notification::Relay::start(root, svc.pid(), notif_relay_app) {
+                    Ok(relay) => _notification = Some(relay),
+                    Err(err) => eprintln!("Guest notification relay unavailable: {err}"),
+                }
+                notification_agent = Some(svc);
+            }
             let mut porter = crate::guest::compat::porter::PorterSupervisor::new(
                 crate::guest::compat::porter::enabled(start_system_server),
             );
@@ -2610,6 +2663,17 @@ echo SSAL_GUEST_SHELL_PROPERTY_FD=PASS
                             "GUEST_WIFI_AGENT=EXITED status={status:?} log={log:?}"
                         );
                         wifi_agent = None;
+                    }
+                }
+                if let Some(service) = notification_agent.as_mut() {
+                    let _ = service.drain_output();
+                    if service.exited().unwrap_or(false) {
+                        let status = service.exit_status().ok().flatten();
+                        let log = fs::read_to_string(&service.log).unwrap_or_default();
+                        eprintln!(
+                            "GUEST_NOTIFICATION_AGENT=EXITED status={status:?} log={log:?}"
+                        );
+                        notification_agent = None;
                     }
                 }
                 porter.tick(root, &classpaths, observed_boot_completed);

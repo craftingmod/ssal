@@ -44,4 +44,7 @@
     <string name="module_dialog_mismatch_message">설치된 SSAL 버전(%1$s)이 앱 버전(%2$s)과 다릅니다. 정상적으로 동작하려면 ssal-module.zip을 내보내 KernelSU에서 설치한 뒤, 모듈 설정에서 이 앱을 관리자 앱으로 등록해야 합니다.</string>
     <string name="module_dialog_later">나중에</string>
     <string name="module_dialog_export_zip">ZIP 내보내기</string>
+    <string name="guest_forwarded_channel">Guest OS 알림</string>
+    <string name="settings_forward_notifications_title">Guest 알림 전달</string>
+    <string name="settings_forward_notifications_summary">Guest OS 앱의 알림을 Host OS에도 표시합니다</string>
 </resources>

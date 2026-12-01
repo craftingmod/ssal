@@ -64,6 +64,7 @@ const entries: { name: string; path: string; mode: number }[] = [
     "fork-probe.jar",
     "input-injector.jar",
     "wifi-agent.jar",
+    "notification-agent.jar",
     "surface-signers.jar",
   ].map((name) => ({
     name: `bin/${name}`,

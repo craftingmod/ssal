@@ -53,6 +53,7 @@ class GuestSessionService : Service() {
     private var guestSession: GuestSession? = null
     private var microphoneBridge: MicrophoneHostBridge? = null
     private var cameraBridge: CameraHostBridge? = null
+    private var notificationBridge: NotificationHostBridge? = null
     private var httpsProxy: GuestHttpsProxy? = null
     private var microphoneActive = false
 
@@ -346,6 +347,9 @@ class GuestSessionService : Service() {
                 System.loadLibrary("ssal_presenter")
                 cameraBridge = CameraHostBridge(this).also { it.start() }
             }
+            if (notificationBridge == null) {
+                notificationBridge = NotificationHostBridge(this).also { it.start() }
+            }
         }
     }
 
@@ -354,6 +358,8 @@ class GuestSessionService : Service() {
         microphoneBridge = null
         cameraBridge?.stop()
         cameraBridge = null
+        notificationBridge?.stop()
+        notificationBridge = null
         httpsProxy?.close()
         httpsProxy = null
     }
