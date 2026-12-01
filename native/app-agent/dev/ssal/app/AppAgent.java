@@ -70,9 +70,12 @@ public final class AppAgent {
     private static final byte TYPE_JSON = 1;
     private static final byte TYPE_FRAME = 2;
     private static final int MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
+    private static final int FRAME_HEADER_BYTES = 18;
+    private static final int MAX_WINDOW_ID_BYTES = 0xFFFF;
+    private static final int MAX_FRAME_PIXELS = (MAX_PAYLOAD_BYTES - FRAME_HEADER_BYTES - MAX_WINDOW_ID_BYTES) / 4;
     private static final int MAX_WINDOWS = 4;
     private static final int MIN_DIM = 240;
-    private static final int MAX_DIM = 1440;
+    private static final int MAX_DIM = 4096;
     private static final int MIN_DPI = 120;
     private static final int MAX_DPI = 640;
     private static final int INJECT_INPUT_EVENT_MODE_ASYNC = 0;
@@ -147,6 +150,7 @@ public final class AppAgent {
         volatile int densityDpi;
         volatile int displayId;
         volatile int taskId = -1;
+        int missingTaskChecks;
         VirtualDisplay virtualDisplay;
         boolean guestAppDisplay;
         volatile ImageReader imageReader;
@@ -432,6 +436,15 @@ public final class AppAgent {
         Thread frameWriter = new Thread(this::runFrameWriterLoop, "ssal-app-frames");
         frameWriter.setDaemon(true);
         frameWriter.start();
+
+        Handler taskHandler = new Handler(Looper.getMainLooper());
+        taskHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                checkWindowTasks();
+                taskHandler.postDelayed(this, 750L);
+            }
+        }, 750L);
     }
 
     private void runConnectionLoop() {
@@ -526,7 +539,7 @@ public final class AppAgent {
         DataOutputStream out = activeOut;
         if (out == null || !connectionAlive) return;
         byte[] idBytes = frame.windowId.getBytes(StandardCharsets.UTF_8);
-        int payloadLen = 2 + idBytes.length + 4 + 4 + 8 + frame.rgba.length;
+        int payloadLen = FRAME_HEADER_BYTES + idBytes.length + frame.rgba.length;
         synchronized (writeLock) {
             try {
                 out.writeByte(TYPE_FRAME);
@@ -544,7 +557,7 @@ public final class AppAgent {
         }
     }
 
-    private void handleJsonMessage(String raw) {
+    private synchronized void handleJsonMessage(String raw) {
         try {
             JSONObject obj = new JSONObject(raw);
             String op = obj.optString("op", "");
@@ -642,12 +655,13 @@ public final class AppAgent {
 
     private static int[] fitDisplay(int width, int height, int dpi,
                                     int defaultWidth, int defaultHeight, int defaultDpi) {
-        width = width > 0 ? width : defaultWidth;
-        height = height > 0 ? height : defaultHeight;
+        width = Math.max(MIN_DIM, width > 0 ? width : defaultWidth);
+        height = Math.max(MIN_DIM, height > 0 ? height : defaultHeight);
         double scale = Math.min(1.0, (double) MAX_DIM / Math.max(width, height));
+        scale = Math.min(scale, Math.sqrt(MAX_FRAME_PIXELS / ((double) width * height)));
         return new int[] {
-                Math.max(MIN_DIM, (int) Math.round(width * scale) & ~1),
-                Math.max(MIN_DIM, (int) Math.round(height * scale) & ~1),
+                Math.max(1, (int) (width * scale)),
+                Math.max(1, (int) (height * scale)),
                 dpi > 0 ? Math.max(MIN_DPI, (int) Math.round(clampDpi(dpi) * scale)) : defaultDpi
         };
     }
@@ -669,8 +683,9 @@ public final class AppAgent {
         int height = metrics[1];
         int dpi = metrics[2];
 
-        if (windowId.isEmpty() || pkg.isEmpty() || cls.isEmpty()) {
-            sendError("window_error", reqId, windowId, "Missing windowId or component");
+        if (windowId.isEmpty() || windowId.getBytes(StandardCharsets.UTF_8).length > MAX_WINDOW_ID_BYTES
+                || pkg.isEmpty() || cls.isEmpty()) {
+            sendError("window_error", reqId, windowId, "Invalid windowId or component");
             return;
         }
 
@@ -874,7 +889,7 @@ public final class AppAgent {
                 throw new IllegalStateException("Guest activity start failed (result " + result + ")");
             }
 
-            win.taskId = queryTaskIdForDisplay(win.displayId);
+            rememberWindowTask(win);
             sendWindowOpened(reqId, win);
         } catch (Throwable t) {
             windows.remove(windowId);
@@ -1041,26 +1056,48 @@ public final class AppAgent {
         }
     }
 
-    private int queryTaskIdForDisplay(int displayId) {
-        if (activityTaskManager == null) return -1;
+    private int queryWindowTask(AppWindow win) throws ReflectiveOperationException {
+        List<?> tasks;
         try {
-            Method getTasks = activityTaskManager.getClass().getMethod("getTasks", int.class);
-            Object listObj = getTasks.invoke(activityTaskManager, 32);
-            if (listObj instanceof List<?>) {
-                for (Object item : (List<?>) listObj) {
-                    if (item == null) continue;
-                    try {
-                        int dId = (int) item.getClass().getField("displayId").get(item);
-                        if (dId == displayId) {
-                            return (int) item.getClass().getField("taskId").get(item);
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                }
+            Method getTasks = activityTaskManager.getClass().getMethod("getTasks",
+                    int.class, boolean.class, boolean.class, int.class);
+            tasks = (List<?>) getTasks.invoke(activityTaskManager, Integer.MAX_VALUE, false, false, win.displayId);
+        } catch (NoSuchMethodException unsupported) {
+            tasks = context.getSystemService(ActivityManager.class).getRunningTasks(Integer.MAX_VALUE);
+        }
+        for (Object info : tasks) {
+            int displayId = info.getClass().getField("displayId").getInt(info);
+            int taskId = info.getClass().getField("taskId").getInt(info);
+            if (displayId == win.displayId && taskId > 0 && (win.taskId <= 0 || win.taskId == taskId)) {
+                return taskId;
             }
-        } catch (Throwable ignored) {
         }
         return -1;
+    }
+
+    private void rememberWindowTask(AppWindow win) {
+        try {
+            win.taskId = queryWindowTask(win);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            System.err.println("GUEST_APP_TASK_QUERY_ERR=" + e);
+        }
+    }
+
+    private synchronized void checkWindowTasks() {
+        for (AppWindow win : windows.values()) {
+            try {
+                int taskId = queryWindowTask(win);
+                if (taskId > 0) {
+                    win.taskId = taskId;
+                    win.missingTaskChecks = 0;
+                } else if (++win.missingTaskChecks >= 3) {
+                    handleCloseWindow(win.windowId, true);
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                // A failed lookup gives no evidence that the task closed.
+                win.missingTaskChecks = 0;
+            }
+        }
     }
 
     private void handleTouch(JSONObject req) {
@@ -1211,12 +1248,13 @@ public final class AppAgent {
         cancelTouchForWindow(win);
 
         if (activityTaskManager != null && removeTaskMethod != null) {
-            int taskId = win.taskId > 0 ? win.taskId : queryTaskIdForDisplay(win.displayId);
-            if (taskId > 0) {
-                try {
+            try {
+                int taskId = queryWindowTask(win);
+                if (taskId > 0) {
                     removeTaskMethod.invoke(activityTaskManager, taskId);
-                } catch (Throwable ignored) {
                 }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                System.err.println("GUEST_APP_TASK_REMOVE_ERR=" + e);
             }
         }
         releaseGuestDisplay(win);
@@ -1241,7 +1279,7 @@ public final class AppAgent {
         }
     }
 
-    private void cleanupAllWindows() {
+    private synchronized void cleanupAllWindows() {
         List<String> ids = new ArrayList<>(windows.keySet());
         for (String id : ids) {
             handleCloseWindow(id, false);

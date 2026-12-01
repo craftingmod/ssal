@@ -405,6 +405,13 @@ class GuestSessionService : Service() {
         showStop = _state.value.phase != GuestLifecyclePhase.STOPPING,
     )
 
+    override fun onTaskRemoved(rootIntent: Intent) {
+        if (rootIntent.component?.className == AppTaskActivity::class.java.name) {
+            rootIntent.data?.host?.let(AppTaskRegistry::closeWindow)
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         if (running === this) {
             running = null

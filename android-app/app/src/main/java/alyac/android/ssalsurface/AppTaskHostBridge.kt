@@ -1,5 +1,6 @@
 package alyac.android.ssalsurface
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -16,6 +17,7 @@ import android.view.SurfaceHolder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -135,23 +137,18 @@ internal object AppTaskRegistry {
     }
 
     internal fun putWindow(state: AppWindowState) {
-        val next = _openWindows.value.toMutableMap()
-        next[state.windowId] = state
-        _openWindows.value = next
+        _openWindows.update { it + (state.windowId to state) }
     }
 
     internal fun updateWindow(windowId: String, transform: (AppWindowState) -> AppWindowState) {
-        val current = _openWindows.value[windowId] ?: return
-        val next = _openWindows.value.toMutableMap()
-        next[windowId] = transform(current)
-        _openWindows.value = next
+        _openWindows.update { windows ->
+            val current = windows[windowId] ?: return@update windows
+            windows + (windowId to transform(current))
+        }
     }
 
     internal fun removeWindow(windowId: String) {
-        if (!_openWindows.value.containsKey(windowId)) return
-        val next = _openWindows.value.toMutableMap()
-        next.remove(windowId)
-        _openWindows.value = next
+        _openWindows.update { it - windowId }
     }
 
     fun refreshApps() {
@@ -218,6 +215,7 @@ internal object AppTaskRegistry {
     }
 
     fun closeWindow(windowId: String) {
+        if (windowId !in _openWindows.value) return
         activeBridge?.closeWindow(windowId) ?: removeWindow(windowId)
     }
 }
@@ -228,6 +226,7 @@ internal class AppTaskHostBridge(private val context: Context) {
         var holder: SurfaceHolder? = null
         var viewWidth: Int = 0
         var viewHeight: Int = 0
+        var densityDpi: Int = 0
         var bitmap: Bitmap? = null
         var opened: Boolean = false
         val dstRect = Rect()
@@ -395,6 +394,7 @@ internal class AppTaskHostBridge(private val context: Context) {
             target.holder = holder
             target.viewWidth = width
             target.viewHeight = height
+            target.densityDpi = densityDpi
             shouldOpen = !target.opened
             target.opened = true
         }
@@ -413,16 +413,21 @@ internal class AppTaskHostBridge(private val context: Context) {
             }
             sendJson(req)
         } else if (state.displayId > 0 && (needsFrame || state.width != width || state.height != height)) {
-            val req = JSONObject().apply {
+            resizeWindow(windowId, width, height, densityDpi, needsFrame)
+        }
+    }
+
+    private fun resizeWindow(windowId: String, width: Int, height: Int, densityDpi: Int, refresh: Boolean) {
+        sendJson(
+            JSONObject().apply {
                 put("op", "resize_window")
                 put("windowId", windowId)
                 put("width", width)
                 put("height", height)
                 put("densityDpi", densityDpi)
-                put("refresh", needsFrame)
-            }
-            sendJson(req)
-        }
+                put("refresh", refresh)
+            },
+        )
     }
 
     fun retryOpenWindow(windowId: String, densityDpi: Int) {
@@ -527,6 +532,16 @@ internal class AppTaskHostBridge(private val context: Context) {
     }
 
     fun closeWindow(windowId: String) {
+        clearWindow(windowId)
+        sendJson(
+            JSONObject().apply {
+                put("op", "close_window")
+                put("windowId", windowId)
+            },
+        )
+    }
+
+    private fun clearWindow(windowId: String) {
         targets.remove(windowId)?.let { target ->
             synchronized(target.lock) {
                 target.holder = null
@@ -535,12 +550,6 @@ internal class AppTaskHostBridge(private val context: Context) {
             }
         }
         AppTaskRegistry.removeWindow(windowId)
-        sendJson(
-            JSONObject().apply {
-                put("op", "close_window")
-                put("windowId", windowId)
-            },
-        )
     }
 
     private fun handleJson(raw: String) {
@@ -565,6 +574,8 @@ internal class AppTaskHostBridge(private val context: Context) {
             }
             "window_opened" -> {
                 val windowId = obj.optString("windowId")
+                val width = obj.optInt("width")
+                val height = obj.optInt("height")
                 AppTaskRegistry.updateWindow(windowId) { cur ->
                     cur.copy(
                         displayId = obj.optInt("displayId", -1),
@@ -574,6 +585,13 @@ internal class AppTaskHostBridge(private val context: Context) {
                         status = AppWindowStatus.OPEN,
                         error = null,
                     )
+                }
+                targets[windowId]?.let { target ->
+                    synchronized(target.lock) {
+                        if (target.holder != null && (target.viewWidth != width || target.viewHeight != height)) {
+                            resizeWindow(windowId, target.viewWidth, target.viewHeight, target.densityDpi, false)
+                        }
+                    }
                 }
             }
             "window_resized" -> {
@@ -649,8 +667,25 @@ internal class AppTaskHostBridge(private val context: Context) {
             }
             "window_closed" -> {
                 val windowId = obj.optString("windowId")
-                targets.remove(windowId)
-                AppTaskRegistry.removeWindow(windowId)
+                clearWindow(windowId)
+                context.mainExecutor.execute { finishHostTask(windowId) }
+            }
+        }
+    }
+
+    private fun finishHostTask(windowId: String) {
+        val activityManager = context.getSystemService(ActivityManager::class.java)
+        for (task in activityManager.appTasks) {
+            try {
+                val intent = task.taskInfo?.baseIntent
+                if (intent?.component?.className == AppTaskActivity::class.java.name &&
+                    intent.dataString == "ssal-app://$windowId"
+                ) {
+                    task.finishAndRemoveTask()
+                    return
+                }
+            } catch (_: IllegalArgumentException) {
+                // The task may already have been removed by the activity or Recents.
             }
         }
     }
@@ -667,8 +702,8 @@ internal class AppTaskHostBridge(private val context: Context) {
         val height = bb.int
         bb.long // seq
         if (width <= 0 || height <= 0) return
-        val expectedBytes = width * height * 4
-        if (bb.remaining() < expectedBytes) return
+        val pixels = width.toLong() * height
+        if (pixels > bb.remaining() / 4 || bb.remaining().toLong() != pixels * 4) return
 
         val target = targets[windowId] ?: return
         synchronized(target.lock) {

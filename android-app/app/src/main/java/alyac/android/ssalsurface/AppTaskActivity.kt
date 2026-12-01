@@ -12,9 +12,9 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -41,6 +41,7 @@ class AppTaskActivity : AppCompatActivity(), SurfaceHolder.Callback {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContentView(R.layout.activity_app_task)
+        showSystemBars()
 
         windowId = intent.getStringExtra(EXTRA_WINDOW_ID).orEmpty()
         expectedSessionId = intent.getStringExtra(EXTRA_SESSION_ID).orEmpty()
@@ -97,8 +98,6 @@ class AppTaskActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
             },
         )
-
-        hideSystemBars()
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -162,9 +161,7 @@ class AppTaskActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         hasWindowFocus = hasFocus
-        if (hasFocus) {
-            hideSystemBars()
-        } else if (windowId.isNotEmpty()) {
+        if (!hasFocus && windowId.isNotEmpty()) {
             AppTaskRegistry.cancelTouch(windowId)
         }
     }
@@ -200,12 +197,21 @@ class AppTaskActivity : AppCompatActivity(), SurfaceHolder.Callback {
         super.onDestroy()
     }
 
-    private fun hideSystemBars() {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+    private fun showSystemBars() {
+        val root = findViewById<View>(R.id.app_task_root)
+        val systemBars = WindowInsetsCompat.Type.systemBars()
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val safeArea = insets.getInsetsIgnoringVisibility(systemBars or WindowInsetsCompat.Type.displayCutout())
+            val gestureArea = insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures())
+            view.setPadding(safeArea.left, safeArea.top, safeArea.right, maxOf(safeArea.bottom, gestureArea.bottom))
+            insets
+        }
+        window.isNavigationBarContrastEnforced = false
         val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        controller.show(systemBars)
+        ViewCompat.requestApplyInsets(root)
     }
 
     companion object {
