@@ -8,6 +8,7 @@ mod images;
 mod presenter_relay;
 mod profiles;
 mod session;
+mod storage;
 pub(crate) mod surface;
 mod surface_admin;
 

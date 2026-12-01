@@ -17,10 +17,10 @@ struct GuestExit {
 }
 
 #[derive(Clone)]
-struct RunningGuest {
-    profile: String,
-    pid: u32,
-    session_dir: PathBuf,
+pub(super) struct RunningGuest {
+    pub(super) profile: String,
+    pub(super) pid: u32,
+    pub(super) session_dir: PathBuf,
     log_path: PathBuf,
     logcat_path: PathBuf,
     pidfd: Arc<File>,
@@ -48,9 +48,9 @@ impl RunningGuest {
     }
 }
 
-type ActiveGuest = Arc<Mutex<Option<RunningGuest>>>;
+pub(super) type ActiveGuest = Arc<Mutex<Option<RunningGuest>>>;
 
-fn guest_boot_state(session_dir: &Path) -> &'static str {
+pub(super) fn guest_boot_state(session_dir: &Path) -> &'static str {
     if session_dir.join(GUEST_BOOT_COMPLETE_MARKER).is_file() {
         "running"
     } else {
@@ -58,7 +58,7 @@ fn guest_boot_state(session_dir: &Path) -> &'static str {
     }
 }
 
-fn log(root: &Path, text: &str) {
+pub(super) fn log(root: &Path, text: &str) {
     if let Ok(mut f) = OpenOptions::new()
         .create(true)
         .append(true)
@@ -838,6 +838,7 @@ pub(crate) fn run() -> io::Result<()> {
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     let busy = Arc::new(Mutex::new(false));
     let active_guest: ActiveGuest = Arc::new(Mutex::new(None));
+    super::storage::start(&root, active_guest.clone())?;
     let relay = super::presenter_relay::start(&root);
     log(&root, "ssald started");
     for stream in listener.incoming() {

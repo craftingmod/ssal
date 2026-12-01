@@ -63,10 +63,12 @@ class GuestSessionService : Service() {
     override fun onCreate() {
         super.onCreate()
         SsalCliBridge.ensureStarted(this)
+        SsalStorageBridge.ensureStarted(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         SsalCliBridge.ensureStarted(this)
+        SsalStorageBridge.ensureStarted(this)
         when (intent?.action) {
             ACTION_START_PROFILE -> {
                 val profile = intent.getStringExtra(EXTRA_PROFILE)?.trim().orEmpty()
@@ -154,6 +156,7 @@ class GuestSessionService : Service() {
                 )
                 publishNotification()
                 if (latest?.ready == true) {
+                    GuestDocumentsProvider.notifyRootsChanged(this)
                     maybeAutoEnableHttpsProxy()
                 }
             }
@@ -173,6 +176,7 @@ class GuestSessionService : Service() {
         startUnifiedForeground(current.title)
         startDeviceBridges()
         if (current.ready) {
+            GuestDocumentsProvider.notifyRootsChanged(this)
             maybeAutoEnableHttpsProxy()
         }
     }
@@ -307,6 +311,7 @@ class GuestSessionService : Service() {
             phase = GuestLifecyclePhase.IDLE,
             lastError = lastError,
         )
+        GuestDocumentsProvider.notifyRootsChanged(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

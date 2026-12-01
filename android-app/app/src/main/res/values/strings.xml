@@ -205,4 +205,6 @@
     <string name="app_task_error_generic">Failed to open Guest app window.</string>
     <string name="app_task_open_workspace">Open Workspace</string>
     <string name="app_task_close">Close</string>
+    <string name="documents_root_title">SSAL Guest (%1$s)</string>
+    <string name="documents_root_name">sdcard</string>
 </resources>

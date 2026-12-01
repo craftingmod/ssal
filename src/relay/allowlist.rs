@@ -24,6 +24,8 @@ pub struct RelayApp {
     pub notification_socket: String,
     pub app_socket: String,
     pub cli_socket: String,
+    #[serde(default)]
+    pub storage_socket: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -57,6 +59,7 @@ pub fn relay_app_from_fields(package_name: &str, uid: u32, data_dir: &str) -> Re
         notification_socket: format!("{dir}/cache/ssal-notification.sock"),
         app_socket: format!("{dir}/cache/ssal-app.sock"),
         cli_socket: format!("{dir}/cache/ssal-cli.sock"),
+        storage_socket: format!("{dir}/cache/ssal-storage.sock"),
     }
 }
 

@@ -525,6 +525,36 @@ fn cli_app_loop(root: PathBuf, manager: ActiveManager, ssal_bin: PathBuf) {
     }
 }
 
+fn storage_app_loop(root: PathBuf, manager: ActiveManager) {
+    let app = &manager.app;
+    let storage_sock = root.join("run/storage.sock");
+    while !manager.stop.load(Ordering::Acquire) {
+        if let Some(app_stream) = manager.connect(&root, &app.storage_socket) {
+            match UnixStream::connect(&storage_sock) {
+                Ok(daemon_stream) => {
+                    eprintln!(
+                        "ssal_relayd_storage_connected pkg={} uid={}",
+                        app.package_name, app.uid
+                    );
+                    if let Err(err) = bridge_streams_inner(
+                        daemon_stream,
+                        app_stream,
+                        &manager.stop,
+                        false,
+                        false,
+                    ) {
+                        eprintln!("ssal-relayd-storage: bridge ended ({err})");
+                    }
+                }
+                Err(_) => {
+                    drop(app_stream);
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
 fn spawn_stream_relay(
     name: &'static str,
     sock_path: PathBuf,
@@ -728,11 +758,16 @@ pub fn run_daemon(root: &Path) -> io::Result<()> {
                         stop: Arc::new(AtomicBool::new(false)),
                     };
                     let worker = manager.clone();
+                    let storage_worker = manager.clone();
+                    let storage_root = root.to_path_buf();
                     let root = root.to_path_buf();
                     let bin = ssal_bin.clone();
                     thread::Builder::new()
                         .name("ssal-relayd-cli".into())
                         .spawn(move || cli_app_loop(root, worker, bin))?;
+                    thread::Builder::new()
+                        .name("ssal-relayd-storage".into())
+                        .spawn(move || storage_app_loop(storage_root, storage_worker))?;
                     *current = Some(manager);
                 }
             }
