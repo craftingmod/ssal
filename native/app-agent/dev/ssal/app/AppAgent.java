@@ -7,10 +7,15 @@ import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.drawable.AdaptiveIconDrawable;
+import android.graphics.drawable.Drawable;
 import android.hardware.HardwareBuffer;
 import android.hardware.SyncFence;
 import android.hardware.display.DisplayManager;
@@ -34,6 +39,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.os.SystemClock;
+import android.util.Base64;
 import android.view.Display;
 import android.view.InputDevice;
 import android.view.InputEvent;
@@ -47,6 +53,7 @@ import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
@@ -60,10 +67,13 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -90,6 +100,7 @@ public final class AppAgent {
     private static final int MAX_DIM = 4096;
     private static final int MIN_DPI = 120;
     private static final int MAX_DPI = 640;
+    private static final int ICON_SIZE_PX = 192;
     private static final int INJECT_INPUT_EVENT_MODE_ASYNC = 0;
 
     private static final int VIRTUAL_DISPLAY_FLAG_CAN_SHOW_WITH_INSECURE_KEYGUARD = 1 << 5;
@@ -124,6 +135,11 @@ public final class AppAgent {
 
     private static native boolean sendHardwareFrame(int socket, HardwareBuffer buffer);
     private final Object writeLock = new Object();
+    private final ExecutorService iconExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "ssal-app-icons");
+        t.setDaemon(true);
+        return t;
+    });
     private volatile DataOutputStream activeOut;
     private volatile boolean connectionAlive = false;
 
@@ -148,12 +164,14 @@ public final class AppAgent {
         final String className;
         final String label;
         final int userId;
+        final long versionCode;
 
-        AppInfo(String packageName, String className, String label, int userId) {
+        AppInfo(String packageName, String className, String label, int userId, long versionCode) {
             this.packageName = packageName;
             this.className = className;
             this.label = label;
             this.userId = userId;
+            this.versionCode = versionCode;
         }
     }
 
@@ -659,6 +677,9 @@ public final class AppAgent {
                 case "list_apps":
                     handleListApps(obj);
                     break;
+                case "get_app_icons":
+                    handleGetAppIcons(obj);
+                    break;
                 case "open_window":
                     handleOpenWindow(obj);
                     break;
@@ -698,6 +719,7 @@ public final class AppAgent {
         }
 
         Map<String, AppInfo> dedup = new LinkedHashMap<>();
+        Map<String, Long> versionCache = new HashMap<>();
         if (resolved != null) {
             for (ResolveInfo ri : resolved) {
                 if (ri == null || ri.activityInfo == null) continue;
@@ -708,7 +730,20 @@ public final class AppAgent {
                 if (dedup.containsKey(key)) continue;
                 CharSequence labelCs = ri.loadLabel(pm);
                 String label = labelCs != null && labelCs.length() > 0 ? labelCs.toString().trim() : pkg;
-                dedup.put(key, new AppInfo(pkg, cls, label, 0));
+                Long versionCode = versionCache.get(pkg);
+                if (versionCode == null) {
+                    long vc = 0L;
+                    try {
+                        PackageInfo pi = pm.getPackageInfo(pkg, 0);
+                        if (pi != null) {
+                            vc = pi.getLongVersionCode();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    versionCode = vc;
+                    versionCache.put(pkg, versionCode);
+                }
+                dedup.put(key, new AppInfo(pkg, cls, label, 0, versionCode));
             }
         }
 
@@ -735,6 +770,7 @@ public final class AppAgent {
                 item.put("className", app.className);
                 item.put("label", app.label);
                 item.put("userId", app.userId);
+                item.put("versionCode", app.versionCode);
                 arr.put(item);
             }
             JSONObject resp = new JSONObject();
@@ -744,6 +780,113 @@ public final class AppAgent {
             sendJson(resp);
         } catch (Throwable t) {
             sendError("apps_error", reqId, "", t.getMessage());
+        }
+    }
+
+    private void handleGetAppIcons(JSONObject req) {
+        final String reqId = req.optString("reqId", "");
+        final JSONArray requested = req.optJSONArray("apps");
+        if (requested == null || requested.length() == 0) {
+            return;
+        }
+        iconExecutor.execute(() -> {
+            try {
+                PackageManager pm = context.getPackageManager();
+                Intent intent = new Intent(Intent.ACTION_MAIN);
+                intent.addCategory(Intent.CATEGORY_LAUNCHER);
+                List<ResolveInfo> resolved;
+                try {
+                    resolved = pm.queryIntentActivities(intent, PackageManager.MATCH_ALL);
+                } catch (Throwable t) {
+                    resolved = pm.queryIntentActivities(intent, 0);
+                }
+                Map<String, ResolveInfo> resolveMap = new HashMap<>();
+                if (resolved != null) {
+                    for (ResolveInfo ri : resolved) {
+                        if (ri == null || ri.activityInfo == null) continue;
+                        String pkg = ri.activityInfo.packageName;
+                        String cls = ri.activityInfo.name;
+                        if (pkg != null && cls != null) {
+                            resolveMap.putIfAbsent(pkg + "/" + cls, ri);
+                        }
+                    }
+                }
+
+                JSONArray icons = new JSONArray();
+                for (int i = 0; i < requested.length(); i++) {
+                    JSONObject item = requested.optJSONObject(i);
+                    if (item == null) continue;
+                    String pkg = item.optString("packageName", "");
+                    String cls = item.optString("className", "");
+                    int userId = item.optInt("userId", 0);
+                    if (pkg.isEmpty() || cls.isEmpty()) continue;
+
+                    ResolveInfo ri = resolveMap.get(pkg + "/" + cls);
+                    Drawable drawable = ri != null ? ri.loadIcon(pm) : null;
+                    if (drawable == null) {
+                        try {
+                            drawable = pm.getApplicationIcon(pkg);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (drawable == null) continue;
+
+                    boolean[] isAdaptive = new boolean[1];
+                    byte[] webp = renderIconWebp(drawable, isAdaptive);
+                    if (webp == null || webp.length == 0) continue;
+
+                    JSONObject iconObj = new JSONObject();
+                    iconObj.put("packageName", pkg);
+                    iconObj.put("className", cls);
+                    iconObj.put("userId", userId);
+                    iconObj.put("adaptive", isAdaptive[0]);
+                    iconObj.put("webpBase64", Base64.encodeToString(webp, Base64.NO_WRAP));
+                    icons.put(iconObj);
+                }
+
+                JSONObject resp = new JSONObject();
+                resp.put("op", "app_icons");
+                resp.put("reqId", reqId);
+                resp.put("icons", icons);
+                sendJson(resp);
+            } catch (Throwable t) {
+                System.err.println("GUEST_APP_ICONS_ERR=" + t);
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private static byte[] renderIconWebp(Drawable drawable, boolean[] isAdaptiveOut) {
+        Bitmap bitmap = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888);
+        try {
+            Canvas canvas = new Canvas(bitmap);
+            if (drawable instanceof AdaptiveIconDrawable) {
+                AdaptiveIconDrawable adaptive = (AdaptiveIconDrawable) drawable;
+                adaptive.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX);
+                Drawable bg = adaptive.getBackground();
+                if (bg != null) {
+                    bg.draw(canvas);
+                }
+                Drawable fg = adaptive.getForeground();
+                if (fg != null) {
+                    fg.draw(canvas);
+                }
+                isAdaptiveOut[0] = true;
+            } else {
+                drawable.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX);
+                drawable.draw(canvas);
+                isAdaptiveOut[0] = false;
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream(4096);
+            Bitmap.CompressFormat fmt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? Bitmap.CompressFormat.WEBP_LOSSY
+                    : Bitmap.CompressFormat.WEBP;
+            if (!bitmap.compress(fmt, 88, out)) {
+                return null;
+            }
+            return out.toByteArray();
+        } finally {
+            bitmap.recycle();
         }
     }
 

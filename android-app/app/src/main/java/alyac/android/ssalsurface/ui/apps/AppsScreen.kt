@@ -1,6 +1,9 @@
 package alyac.android.ssalsurface.ui.apps
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -21,12 +25,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import alyac.android.ssalsurface.AppTaskRegistry
 import alyac.android.ssalsurface.AppWindowStatus
+import alyac.android.ssalsurface.GuestAppIconCache
+import alyac.android.ssalsurface.GuestAppInfo
 import alyac.android.ssalsurface.GuestServiceState
 import alyac.android.ssalsurface.GuestSession
 import alyac.android.ssalsurface.R
@@ -61,6 +69,7 @@ internal fun AppsScreen(
     val appsLoading by AppTaskRegistry.appsLoading.collectAsState()
     val appsError by AppTaskRegistry.appsError.collectAsState()
     val openWindows by AppTaskRegistry.openWindows.collectAsState()
+    val iconsVersion by AppTaskRegistry.iconsVersion.collectAsState()
     var query by remember { mutableStateOf("") }
 
     val anyGuestActive = serviceState.isActive || session != null || status?.runningProfile != null
@@ -197,6 +206,13 @@ internal fun AppsScreen(
                                 BasicComponent(
                                     title = win.app.label,
                                     summary = statusText,
+                                    startAction = {
+                                        GuestAppIcon(
+                                            app = win.app,
+                                            iconsVersion = iconsVersion,
+                                            modifier = Modifier.padding(end = 12.dp),
+                                        )
+                                    },
                                     onClick = { AppTaskRegistry.launchOrFocusApp(context, win.app) },
                                     endActions = {
                                         Row(
@@ -264,6 +280,13 @@ internal fun AppsScreen(
                                 BasicComponent(
                                     title = app.label,
                                     summary = app.packageName,
+                                    startAction = {
+                                        GuestAppIcon(
+                                            app = app,
+                                            iconsVersion = iconsVersion,
+                                            modifier = Modifier.padding(end = 12.dp),
+                                        )
+                                    },
                                     onClick = { AppTaskRegistry.launchOrFocusApp(context, app) },
                                 )
                             }
@@ -288,5 +311,39 @@ private fun BoxLoadingMessage(text: String) {
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
         Spacer(modifier = Modifier.height(2.dp))
+    }
+}
+
+@Composable
+private fun GuestAppIcon(
+    app: GuestAppInfo,
+    iconsVersion: Int,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val imageBitmap = remember(app.packageName, app.className, app.userId, app.versionCode, iconsVersion) {
+        GuestAppIconCache.getBitmap(context, app)?.asImageBitmap()
+    }
+    if (imageBitmap != null) {
+        Image(
+            bitmap = imageBitmap,
+            contentDescription = app.label,
+            modifier = modifier.size(40.dp),
+        )
+    } else {
+        val initial = app.label.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+        Box(
+            modifier = modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MiuixTheme.colorScheme.secondaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = initial,
+                style = MiuixTheme.textStyles.title4,
+                color = MiuixTheme.colorScheme.onSecondaryContainer,
+            )
+        }
     }
 }

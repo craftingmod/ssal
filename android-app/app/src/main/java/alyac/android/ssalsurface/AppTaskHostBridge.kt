@@ -14,6 +14,7 @@ import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.util.Base64
 import android.util.Log
 import android.view.MotionEvent
 import android.view.Surface
@@ -43,6 +44,7 @@ internal data class GuestAppInfo(
     val className: String,
     val label: String,
     val userId: Int = 0,
+    val versionCode: Long = 0L,
 )
 
 internal enum class AppWindowStatus {
@@ -84,6 +86,13 @@ internal object AppTaskRegistry {
 
     private val _openWindows = MutableStateFlow<Map<String, AppWindowState>>(emptyMap())
     val openWindows: StateFlow<Map<String, AppWindowState>> = _openWindows.asStateFlow()
+
+    private val _iconsVersion = MutableStateFlow(0)
+    val iconsVersion: StateFlow<Int> = _iconsVersion.asStateFlow()
+
+    internal fun notifyIconsUpdated() {
+        _iconsVersion.update { it + 1 }
+    }
 
     @Volatile
     private var activeBridge: AppTaskHostBridge? = null
@@ -191,6 +200,7 @@ internal object AppTaskRegistry {
             putExtra(AppTaskActivity.EXTRA_CLASS_NAME, app.className)
             putExtra(AppTaskActivity.EXTRA_APP_LABEL, app.label)
             putExtra(AppTaskActivity.EXTRA_USER_ID, app.userId)
+            putExtra(AppTaskActivity.EXTRA_VERSION_CODE, app.versionCode)
         }
         context.startActivity(intent)
     }
@@ -249,6 +259,7 @@ internal class AppTaskHostBridge(private val context: Context) {
         Thread(r, "SsalAppBridgeWriter")
     }
     private val targets = ConcurrentHashMap<String, SurfaceTarget>()
+    private val knownVersions = ConcurrentHashMap<String, Long>()
 
     private var serverSocket: LocalSocket? = null
     private var clientSocket: LocalSocket? = null
@@ -445,6 +456,30 @@ internal class AppTaskHostBridge(private val context: Context) {
         sendJson(req)
     }
 
+    private fun requestMissingIcons(apps: List<GuestAppInfo>) {
+        val missing = apps.filter { !GuestAppIconCache.hasIcon(context, it) }
+        if (missing.isEmpty()) return
+        for (chunk in missing.chunked(ICON_BATCH_SIZE)) {
+            val arr = JSONArray()
+            for (app in chunk) {
+                arr.put(
+                    JSONObject().apply {
+                        put("packageName", app.packageName)
+                        put("className", app.className)
+                        put("userId", app.userId)
+                    },
+                )
+            }
+            sendJson(
+                JSONObject().apply {
+                    put("op", "get_app_icons")
+                    put("reqId", UUID.randomUUID().toString())
+                    put("apps", arr)
+                },
+            )
+        }
+    }
+
     fun attachSurface(windowId: String, holder: SurfaceHolder, width: Int, height: Int, densityDpi: Int) {
         if (width <= 0 || height <= 0) return
         val target = targets.computeIfAbsent(windowId) { SurfaceTarget() }
@@ -638,9 +673,33 @@ internal class AppTaskHostBridge(private val context: Context) {
                     if (pkg.isEmpty() || cls.isEmpty()) continue
                     val label = item.optString("label").trim().ifEmpty { pkg }
                     val userId = item.optInt("userId", 0)
-                    parsed.add(GuestAppInfo(pkg, cls, label, userId))
+                    val versionCode = item.optLong("versionCode", 0L)
+                    knownVersions["$userId:$pkg/$cls"] = versionCode
+                    parsed.add(GuestAppInfo(pkg, cls, label, userId, versionCode))
                 }
                 AppTaskRegistry.setAppsResult(parsed, null)
+                requestMissingIcons(parsed)
+            }
+            "app_icons" -> {
+                val arr = obj.optJSONArray("icons") ?: JSONArray()
+                var savedAny = false
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val pkg = item.optString("packageName").trim()
+                    val cls = item.optString("className").trim()
+                    if (pkg.isEmpty() || cls.isEmpty()) continue
+                    val userId = item.optInt("userId", 0)
+                    val adaptive = item.optBoolean("adaptive", false)
+                    val b64 = item.optString("webpBase64", "")
+                    if (b64.isEmpty()) continue
+                    val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: continue
+                    val versionCode = knownVersions["$userId:$pkg/$cls"] ?: 0L
+                    GuestAppIconCache.saveIcon(context, pkg, cls, userId, versionCode, adaptive, bytes)
+                    savedAny = true
+                }
+                if (savedAny) {
+                    AppTaskRegistry.notifyIconsUpdated()
+                }
             }
             "apps_error" -> {
                 AppTaskRegistry.setAppsResult(emptyList(), obj.optString("error", "Failed to list apps"))
@@ -849,5 +908,6 @@ internal class AppTaskHostBridge(private val context: Context) {
         private const val TYPE_GRAPHICS_OFFER: Byte = 3
         private const val TYPE_HARDWARE_FRAME: Byte = 4
         private const val MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
+        private const val ICON_BATCH_SIZE = 16
     }
 }

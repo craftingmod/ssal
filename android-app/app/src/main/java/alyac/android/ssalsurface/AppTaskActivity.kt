@@ -2,6 +2,7 @@ package alyac.android.ssalsurface
 
 import android.app.ActivityManager
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -54,8 +55,13 @@ class AppTaskActivity : AppCompatActivity(), SurfaceHolder.Callback {
             return
         }
 
+        val packageName = intent.getStringExtra(EXTRA_PACKAGE_NAME).orEmpty()
+        val className = intent.getStringExtra(EXTRA_CLASS_NAME).orEmpty()
+        val userId = intent.getIntExtra(EXTRA_USER_ID, 0)
+        val versionCode = intent.getLongExtra(EXTRA_VERSION_CODE, 0L)
+
         title = appLabel
-        setTaskDescription(ActivityManager.TaskDescription.Builder().setLabel(appLabel).build())
+        updateTaskDescription(packageName, className, userId, versionCode)
 
         surfaceView = findViewById(R.id.app_task_surface)
         overlayView = findViewById(R.id.app_task_overlay)
@@ -101,6 +107,11 @@ class AppTaskActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    AppTaskRegistry.iconsVersion.collect {
+                        updateTaskDescription(packageName, className, userId, versionCode)
+                    }
+                }
                 combine(AppTaskRegistry.sessionId, AppTaskRegistry.openWindows) { sessionId, windows ->
                     sessionId to windows[windowId]
                 }.collect { (sessionId, state) ->
@@ -214,6 +225,15 @@ class AppTaskActivity : AppCompatActivity(), SurfaceHolder.Callback {
         ViewCompat.requestApplyInsets(root)
     }
 
+    private fun updateTaskDescription(packageName: String, className: String, userId: Int, versionCode: Long) {
+        val builder = ActivityManager.TaskDescription.Builder().setLabel(appLabel)
+        val iconBitmap = GuestAppIconCache.getBitmap(this, packageName, className, userId, versionCode)
+        if (iconBitmap != null) {
+            builder.setIcon(Icon.createWithBitmap(iconBitmap))
+        }
+        setTaskDescription(builder.build())
+    }
+
     companion object {
         const val EXTRA_WINDOW_ID = "ssal_window_id"
         const val EXTRA_SESSION_ID = "ssal_session_id"
@@ -221,5 +241,6 @@ class AppTaskActivity : AppCompatActivity(), SurfaceHolder.Callback {
         const val EXTRA_CLASS_NAME = "ssal_class_name"
         const val EXTRA_APP_LABEL = "ssal_app_label"
         const val EXTRA_USER_ID = "ssal_user_id"
+        const val EXTRA_VERSION_CODE = "ssal_version_code"
     }
 }
