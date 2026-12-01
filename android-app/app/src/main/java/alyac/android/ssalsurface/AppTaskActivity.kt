@@ -3,6 +3,7 @@ package alyac.android.ssalsurface
 import android.app.ActivityManager
 import android.content.Intent
 import android.graphics.drawable.Icon
+import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -225,13 +226,20 @@ class AppTaskActivity : AppCompatActivity(), SurfaceHolder.Callback {
         ViewCompat.requestApplyInsets(root)
     }
 
+    @Suppress("DEPRECATION")
     private fun updateTaskDescription(packageName: String, className: String, userId: Int, versionCode: Long) {
-        val builder = ActivityManager.TaskDescription.Builder().setLabel(appLabel)
         val iconBitmap = GuestAppIconCache.getBitmap(this, packageName, className, userId, versionCode)
-        if (iconBitmap != null) {
-            builder.setIcon(Icon.createWithBitmap(iconBitmap))
+        val description = if (iconBitmap == null) {
+            ActivityManager.TaskDescription.Builder().setLabel(appLabel).build()
+        } else if (Build.VERSION.SDK_INT >= 37) {
+            ActivityManager.TaskDescription.Builder()
+                .setLabel(appLabel)
+                .setIcon(Icon.createWithBitmap(iconBitmap))
+                .build()
+        } else {
+            ActivityManager.TaskDescription(appLabel, iconBitmap)
         }
-        setTaskDescription(builder.build())
+        setTaskDescription(description)
     }
 
     companion object {
