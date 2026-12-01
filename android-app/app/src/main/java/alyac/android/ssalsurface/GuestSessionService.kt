@@ -54,6 +54,7 @@ class GuestSessionService : Service() {
     private var microphoneBridge: MicrophoneHostBridge? = null
     private var cameraBridge: CameraHostBridge? = null
     private var notificationBridge: NotificationHostBridge? = null
+    private var appTaskBridge: AppTaskHostBridge? = null
     private var httpsProxy: GuestHttpsProxy? = null
     private var microphoneActive = false
 
@@ -140,6 +141,7 @@ class GuestSessionService : Service() {
                 val latest = GuestSession.current(this)
                 if (latest != null) {
                     guestSession = latest
+                    appTaskBridge?.updateSessionId(latest.id)
                 }
                 val nextPhase = when {
                     latest?.ready == true -> GuestLifecyclePhase.RUNNING
@@ -350,6 +352,11 @@ class GuestSessionService : Service() {
             if (notificationBridge == null) {
                 notificationBridge = NotificationHostBridge(this).also { it.start() }
             }
+            if (appTaskBridge == null) {
+                appTaskBridge = AppTaskHostBridge(this).also { it.start(guestSession?.id) }
+            } else {
+                appTaskBridge?.updateSessionId(guestSession?.id)
+            }
         }
     }
 
@@ -360,6 +367,8 @@ class GuestSessionService : Service() {
         cameraBridge = null
         notificationBridge?.stop()
         notificationBridge = null
+        appTaskBridge?.stop()
+        appTaskBridge = null
         httpsProxy?.close()
         httpsProxy = null
     }

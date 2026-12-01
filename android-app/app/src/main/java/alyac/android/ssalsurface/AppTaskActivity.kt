@@ -1,0 +1,196 @@
+package alyac.android.ssalsurface
+
+import android.app.ActivityManager
+import android.content.Intent
+import android.os.Bundle
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.widget.Button
+import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+
+class AppTaskActivity : AppCompatActivity(), SurfaceHolder.Callback {
+    private lateinit var surfaceView: SurfaceView
+    private lateinit var overlayView: View
+    private lateinit var statusLabel: TextView
+    private lateinit var actionsRow: View
+    private lateinit var workspaceButton: Button
+    private lateinit var closeButton: Button
+
+    private var windowId: String = ""
+    private var expectedSessionId: String = ""
+    private var appLabel: String = ""
+    private var hasWindowFocus = false
+    private var surfaceWidth = 0
+    private var surfaceHeight = 0
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContentView(R.layout.activity_app_task)
+
+        windowId = intent.getStringExtra(EXTRA_WINDOW_ID).orEmpty()
+        expectedSessionId = intent.getStringExtra(EXTRA_SESSION_ID).orEmpty()
+        appLabel = intent.getStringExtra(EXTRA_APP_LABEL).orEmpty().ifEmpty {
+            intent.getStringExtra(EXTRA_PACKAGE_NAME).orEmpty()
+        }
+
+        if (windowId.isEmpty() || expectedSessionId.isEmpty()) {
+            finishAndRemoveTask()
+            return
+        }
+
+        title = appLabel
+        setTaskDescription(ActivityManager.TaskDescription.Builder().setLabel(appLabel).build())
+
+        surfaceView = findViewById(R.id.app_task_surface)
+        overlayView = findViewById(R.id.app_task_overlay)
+        statusLabel = findViewById(R.id.app_task_status_label)
+        actionsRow = findViewById(R.id.app_task_actions)
+        workspaceButton = findViewById(R.id.app_task_workspace_button)
+        closeButton = findViewById(R.id.app_task_close_button)
+
+        workspaceButton.setOnClickListener {
+            startActivity(Intent(this, SurfaceActivity::class.java))
+        }
+        closeButton.setOnClickListener {
+            AppTaskRegistry.closeWindow(windowId)
+            finishAndRemoveTask()
+        }
+
+        surfaceView.holder.addCallback(this)
+        surfaceView.setOnTouchListener { view, event ->
+            if (!hasWindowFocus) {
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    AppTaskRegistry.cancelTouch(windowId)
+                }
+                return@setOnTouchListener false
+            }
+            AppTaskRegistry.sendTouch(windowId, event, view.width, view.height)
+            true
+        }
+
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    val state = AppTaskRegistry.openWindows.value[windowId]
+                    if (state != null && state.status == AppWindowStatus.OPEN) {
+                        AppTaskRegistry.sendBackKey(windowId)
+                    } else {
+                        AppTaskRegistry.closeWindow(windowId)
+                        finishAndRemoveTask()
+                    }
+                }
+            },
+        )
+
+        hideSystemBars()
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(AppTaskRegistry.sessionId, AppTaskRegistry.openWindows) { sessionId, windows ->
+                    sessionId to windows[windowId]
+                }.collect { (sessionId, state) ->
+                    if (sessionId == null || sessionId != expectedSessionId) {
+                        finishAndRemoveTask()
+                        return@collect
+                    }
+                    if (state == null) {
+                        finishAndRemoveTask()
+                        return@collect
+                    }
+                    when (state.status) {
+                        AppWindowStatus.OPENING -> {
+                            overlayView.isVisible = true
+                            statusLabel.text = getString(R.string.app_task_opening)
+                            actionsRow.isVisible = false
+                        }
+                        AppWindowStatus.OPEN -> {
+                            overlayView.isVisible = false
+                        }
+                        AppWindowStatus.ERROR -> {
+                            overlayView.isVisible = true
+                            statusLabel.text = state.error ?: getString(R.string.app_task_error_generic)
+                            actionsRow.isVisible = true
+                        }
+                        AppWindowStatus.CLOSED -> {
+                            finishAndRemoveTask()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        hasWindowFocus = hasFocus
+        if (hasFocus) {
+            hideSystemBars()
+        } else if (windowId.isNotEmpty()) {
+            AppTaskRegistry.cancelTouch(windowId)
+        }
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        // Wait for surfaceChanged to get concrete dimensions
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        surfaceWidth = width
+        surfaceHeight = height
+        if (width > 0 && height > 0 && windowId.isNotEmpty()) {
+            AppTaskRegistry.attachSurface(
+                windowId = windowId,
+                holder = holder,
+                width = width,
+                height = height,
+                densityDpi = resources.displayMetrics.densityDpi,
+            )
+        }
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        if (windowId.isNotEmpty()) {
+            AppTaskRegistry.detachSurface(windowId, holder)
+        }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing && windowId.isNotEmpty()) {
+            AppTaskRegistry.closeWindow(windowId)
+        }
+        super.onDestroy()
+    }
+
+    private fun hideSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    companion object {
+        const val EXTRA_WINDOW_ID = "ssal_window_id"
+        const val EXTRA_SESSION_ID = "ssal_session_id"
+        const val EXTRA_PACKAGE_NAME = "ssal_package_name"
+        const val EXTRA_CLASS_NAME = "ssal_class_name"
+        const val EXTRA_APP_LABEL = "ssal_app_label"
+        const val EXTRA_USER_ID = "ssal_user_id"
+    }
+}

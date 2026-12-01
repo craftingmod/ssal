@@ -84,6 +84,7 @@ internal fun ProfileDetailScreen(
     onRefreshStatus: () -> Unit,
     onStartProfile: (String) -> Unit,
     onOpenSurface: () -> Unit,
+    onOpenApps: () -> Unit,
     onStopGuest: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -254,6 +255,13 @@ internal fun ProfileDetailScreen(
                             }
                         },
                     )
+                    if (isThisRunning) {
+                        BasicComponent(
+                            title = stringResource(R.string.profile_detail_apps_title),
+                            summary = stringResource(R.string.profile_detail_apps_summary),
+                            onClick = onOpenApps,
+                        )
+                    }
                 }
             }
 

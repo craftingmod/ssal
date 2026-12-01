@@ -183,4 +183,23 @@
     <string name="guest_forwarded_channel">Guest OS notifications</string>
     <string name="settings_forward_notifications_title">Forward Guest notifications</string>
     <string name="settings_forward_notifications_summary">Show notifications from Guest OS apps on the Host</string>
+    <string name="nav_apps">Apps</string>
+    <string name="apps_search_hint">Search apps</string>
+    <string name="apps_open_tasks_title">Open App Tasks</string>
+    <string name="apps_installed_title">Guest Apps</string>
+    <string name="apps_loading">Loading Guest apps…</string>
+    <string name="apps_empty">No launchable Guest apps found.</string>
+    <string name="apps_retry">Retry</string>
+    <string name="apps_focus_task">Focus task</string>
+    <string name="apps_guest_stopped_title">Guest OS Not Running</string>
+    <string name="apps_guest_stopped_summary">Start a Guest profile first to browse and launch Guest apps in independent Host tasks.</string>
+    <string name="apps_go_to_profiles">Go to Profiles</string>
+    <string name="apps_agent_connecting_title">Connecting to Guest App Agent</string>
+    <string name="apps_agent_connecting_summary">Waiting for the Guest OS app launcher agent to finish booting. You can open the full Workspace in the meantime.</string>
+    <string name="profile_detail_apps_title">Launch Guest Apps</string>
+    <string name="profile_detail_apps_summary">Open individual Guest apps in separate Host tasks</string>
+    <string name="app_task_opening">Starting Guest app…</string>
+    <string name="app_task_error_generic">Failed to open Guest app window.</string>
+    <string name="app_task_open_workspace">Open Workspace</string>
+    <string name="app_task_close">Close</string>
 </resources>

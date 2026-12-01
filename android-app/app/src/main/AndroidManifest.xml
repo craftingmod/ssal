@@ -45,6 +45,16 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".AppTaskActivity"
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true"
+            android:excludeFromRecents="false"
+            android:resizeableActivity="true"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".GuestProxyPermissionActivity"
             android:exported="false"
             android:excludeFromRecents="true"

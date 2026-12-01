@@ -49,4 +49,23 @@
     <string name="guest_forwarded_channel">Guest OS 알림</string>
     <string name="settings_forward_notifications_title">Guest 알림 전달</string>
     <string name="settings_forward_notifications_summary">Guest OS 앱의 알림을 Host OS에도 표시합니다</string>
+    <string name="nav_apps">앱</string>
+    <string name="apps_search_hint">앱 검색</string>
+    <string name="apps_open_tasks_title">실행 중인 앱 창</string>
+    <string name="apps_installed_title">Guest 앱</string>
+    <string name="apps_loading">Guest 앱 목록을 불러오는 중…</string>
+    <string name="apps_empty">실행 가능한 Guest 앱이 없습니다.</string>
+    <string name="apps_retry">다시 시도</string>
+    <string name="apps_focus_task">창으로 이동</string>
+    <string name="apps_guest_stopped_title">Guest OS가 실행 중이 아님</string>
+    <string name="apps_guest_stopped_summary">Guest 프로필을 먼저 시작하면 개별 Guest 앱을 독립된 Host 창(Task)으로 열 수 있습니다.</string>
+    <string name="apps_go_to_profiles">프로필로 이동</string>
+    <string name="apps_agent_connecting_title">Guest 앱 에이전트 연결 중</string>
+    <string name="apps_agent_connecting_summary">Guest OS 앱 런처 에이전트가 부팅될 때까지 기다리는 중입니다. 그동안 전체 Workspace를 열 수 있습니다.</string>
+    <string name="profile_detail_apps_title">Guest 앱 런처</string>
+    <string name="profile_detail_apps_summary">개별 Guest 앱을 별도 Host 창(Task)으로 실행합니다</string>
+    <string name="app_task_opening">Guest 앱을 여는 중…</string>
+    <string name="app_task_error_generic">Guest 앱 창을 열지 못했습니다.</string>
+    <string name="app_task_open_workspace">Workspace 열기</string>
+    <string name="app_task_close">닫기</string>
 </resources>

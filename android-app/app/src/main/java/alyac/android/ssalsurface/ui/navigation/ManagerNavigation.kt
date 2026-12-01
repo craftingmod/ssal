@@ -58,6 +58,7 @@ internal enum class ManagerDestination(
 ) {
     HOME(R.string.nav_home, LucideR.drawable.lucide_ic_house),
     PROFILES(R.string.nav_profiles, LucideR.drawable.lucide_ic_layers),
+    APPS(R.string.nav_apps, LucideR.drawable.lucide_ic_layout_grid),
     IMAGES(R.string.nav_images, LucideR.drawable.lucide_ic_disc),
     STORAGE(R.string.nav_storage, LucideR.drawable.lucide_ic_hard_drive),
     DIAGNOSTICS(R.string.nav_diagnostics, LucideR.drawable.lucide_ic_terminal),

@@ -33,3 +33,9 @@ rm -rf "$notif_classes" && mkdir -p "$notif_classes"
 javac --release 8 -classpath "$android_jar" -d "$notif_classes" native/notification-agent/dev/ssal/notification/NotificationAgent.java
 java -cp "$d8" com.android.tools.r8.D8 --min-api 30 --output "out/bin/notification-agent.jar" "$notif_classes"/dev/ssal/notification/*.class
 unzip -l "out/bin/notification-agent.jar" | grep -q classes.dex
+
+app_classes="out/jar-classes/app-agent"
+rm -rf "$app_classes" && mkdir -p "$app_classes"
+javac --release 8 -classpath "$android_jar" -d "$app_classes" native/app-agent/dev/ssal/app/AppAgent.java
+java -cp "$d8" com.android.tools.r8.D8 --min-api 30 --output "out/bin/app-agent.jar" "$app_classes"/dev/ssal/app/*.class
+unzip -l "out/bin/app-agent.jar" | grep -q classes.dex

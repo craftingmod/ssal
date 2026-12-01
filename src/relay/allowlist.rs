@@ -22,6 +22,7 @@ pub struct RelayApp {
     pub camera_socket: String,
     pub mic_socket: String,
     pub notification_socket: String,
+    pub app_socket: String,
     pub cli_socket: String,
 }
 
@@ -54,6 +55,7 @@ pub fn relay_app_from_fields(package_name: &str, uid: u32, data_dir: &str) -> Re
         camera_socket: format!("{dir}/cache/ssal-camera.sock"),
         mic_socket: format!("{dir}/cache/ssal-mic.sock"),
         notification_socket: format!("{dir}/cache/ssal-notification.sock"),
+        app_socket: format!("{dir}/cache/ssal-app.sock"),
         cli_socket: format!("{dir}/cache/ssal-cli.sock"),
     }
 }
@@ -253,6 +255,10 @@ badpkg 1000 0 /data/user/0/badpkg
         assert_eq!(
             app.notification_socket,
             "/data/user/0/com.example.cam/cache/ssal-notification.sock"
+        );
+        assert_eq!(
+            app.app_socket,
+            "/data/user/0/com.example.cam/cache/ssal-app.sock"
         );
         assert_eq!(
             app.cli_socket,

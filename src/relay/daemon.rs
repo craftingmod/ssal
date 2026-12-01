@@ -1,7 +1,10 @@
 use super::allowlist::{
     load_manager, manager_candidate, manager_is_selected, verify_manager, AppIdentity, RelayApp,
 };
-use super::{camera_socket_path, control_socket_path, mic_socket_path, notification_socket_path};
+use super::{
+    app_socket_path, camera_socket_path, control_socket_path, mic_socket_path,
+    notification_socket_path,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -603,6 +606,15 @@ pub fn run_daemon(root: &Path) -> io::Result<()> {
         |app| &app.notification_socket,
         false,
     )?;
+    let app_relay = spawn_stream_relay(
+        "ssal-relayd-app",
+        app_socket_path(root),
+        root.to_path_buf(),
+        Arc::clone(&selection),
+        Arc::clone(&stop),
+        |app| &app.app_socket,
+        false,
+    )?;
 
     while !stop.load(Ordering::Relaxed) {
         let next = manager_candidate(root);
@@ -644,6 +656,7 @@ pub fn run_daemon(root: &Path) -> io::Result<()> {
     let _ = cam.join();
     let _ = mic.join();
     let _ = notif.join();
+    let _ = app_relay.join();
     Ok(())
 }
 

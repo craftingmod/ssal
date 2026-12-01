@@ -32,6 +32,7 @@ import alyac.android.ssalsurface.ui.components.ModuleInstallDialog
 import alyac.android.ssalsurface.ui.components.exportSsalModuleZip
 import alyac.android.ssalsurface.ui.components.missingStartupPermissions
 import alyac.android.ssalsurface.ui.components.parseSsalVersionNumber
+import alyac.android.ssalsurface.ui.apps.AppsScreen
 import alyac.android.ssalsurface.ui.home.HomeScreen
 import alyac.android.ssalsurface.ui.images.AddImageScreen
 import alyac.android.ssalsurface.ui.images.ImageDetailScreen
@@ -237,6 +238,7 @@ private fun SsalManagerApp(
     } else {
         setOf(
             ManagerDestination.PROFILES,
+            ManagerDestination.APPS,
             ManagerDestination.IMAGES,
             ManagerDestination.STORAGE,
             ManagerDestination.DIAGNOSTICS,
@@ -273,6 +275,10 @@ private fun SsalManagerApp(
                 onRefreshStatus = ::refreshStatus,
                 onStartProfile = { GuestSessionService.startProfile(context, it) },
                 onOpenSurface = onOpenSurface,
+                onOpenApps = {
+                    selectedDestination = ManagerDestination.APPS
+                    detailRoute = DetailRoute.None
+                },
                 onStopGuest = { GuestSessionService.stopGuest(context) },
             )
             is DetailRoute.ImageDetail -> ImageDetailScreen(
@@ -326,6 +332,17 @@ private fun SsalManagerApp(
                     onOpenCreateProfile = {
                         createError = null
                         showCreateDialog = true
+                    },
+                )
+                ManagerDestination.APPS -> AppsScreen(
+                    openDrawer = openDrawer,
+                    status = status,
+                    serviceState = serviceState,
+                    session = session,
+                    onOpenSurface = onOpenSurface,
+                    onOpenProfiles = {
+                        selectedDestination = ManagerDestination.PROFILES
+                        detailRoute = DetailRoute.None
                     },
                 )
                 ManagerDestination.IMAGES -> ImagesScreen(
