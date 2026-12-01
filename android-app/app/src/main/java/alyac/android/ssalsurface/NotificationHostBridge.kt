@@ -96,6 +96,18 @@ internal class NotificationHostBridge(private val context: Context) {
     private var session: LocalSocket? = null
     private var client: LocalSocket? = null
 
+    private fun postBootComplete() = postNotification(
+        GuestNotificationEvent.Post(
+            key = BOOT_COMPLETE_KEY,
+            packageName = "",
+            appName = "",
+            title = context.getString(R.string.guest_boot_complete_title),
+            text = context.getString(R.string.guest_boot_complete_text),
+            subText = "",
+            postTime = System.currentTimeMillis(),
+        ),
+    )
+
     fun start() {
         val socket = LocalSocket()
         val listener = try {
@@ -211,6 +223,7 @@ internal class NotificationHostBridge(private val context: Context) {
         }
         val builder = NotificationCompat.Builder(context, ensureChannel())
             .setSmallIcon(R.drawable.ssal_mono)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setContentTitle(contentTitle)
             .setContentIntent(
                 PendingIntent.getActivity(
@@ -246,5 +259,10 @@ internal class NotificationHostBridge(private val context: Context) {
         private const val TAG = "SsalNotifBridge"
         private const val CHANNEL_ID = "ssal_guest_forwarded"
         private const val FORWARDED_NOTIFICATION_ID = 2001
+        private const val BOOT_COMPLETE_KEY = "ssal-guest-boot-complete"
+
+        fun postBootComplete(context: Context) {
+            NotificationHostBridge(context).postBootComplete()
+        }
     }
 }

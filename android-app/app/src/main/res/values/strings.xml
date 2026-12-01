@@ -4,6 +4,8 @@
     <string name="guest_starting">Starting Guest OS</string>
     <string name="guest_booting">Guest is starting</string>
     <string name="guest_running">Guest is running</string>
+    <string name="guest_boot_complete_title">Guest OS boot complete</string>
+    <string name="guest_boot_complete_text">Guest OS is ready.</string>
     <string name="guest_stopping">Stopping Guest OS</string>
     <string name="guest_stop">Stop Guest</string>
     <string name="guest_connect">Connect session</string>

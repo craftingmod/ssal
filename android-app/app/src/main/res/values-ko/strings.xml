@@ -3,6 +3,8 @@
     <string name="guest_session_channel">Guest OS 세션</string>
     <string name="guest_booting">Guest 부팅 중</string>
     <string name="guest_running">Guest 실행 중</string>
+    <string name="guest_boot_complete_title">Guest OS 부팅 완료</string>
+    <string name="guest_boot_complete_text">Guest OS가 시작되었습니다.</string>
     <string name="guest_connect">세션 연결</string>
     <string name="guest_proxy_enable">HTTPS 프록시 켜기</string>
     <string name="guest_proxy_disable">프록시 중지</string>

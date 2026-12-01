@@ -100,6 +100,9 @@ class GuestSessionReceiver : BroadcastReceiver() {
         val next = GuestSession.after(current, event, id)
         if (next != current) {
             GuestSession.save(context, next)
+            if (event == GuestSessionEvent.READY) {
+                NotificationHostBridge.postBootComplete(context)
+            }
             val manager = context.getSystemService(NotificationManager::class.java)
             if (current != null && current.id != next?.id) {
                 GuestSessionService.disconnect(current.id)
