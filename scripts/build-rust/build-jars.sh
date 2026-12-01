@@ -35,7 +35,9 @@ java -cp "$d8" com.android.tools.r8.D8 --min-api 30 --output "out/bin/notificati
 unzip -l "out/bin/notification-agent.jar" | grep -q classes.dex
 
 app_classes="out/jar-classes/app-agent"
-rm -rf "$app_classes" && mkdir -p "$app_classes"
-javac --release 8 -classpath "$android_jar" -d "$app_classes" native/app-agent/dev/ssal/app/AppAgent.java
+app_stubs="out/jar-classes/app-agent-stubs"
+rm -rf "$app_classes" "$app_stubs" && mkdir -p "$app_classes" "$app_stubs"
+javac --release 8 -classpath "$android_jar" -d "$app_stubs" native/app-agent/stubs/android/app/TaskStackListener.java
+javac --release 8 -classpath "$android_jar:$app_stubs" -d "$app_classes" native/app-agent/dev/ssal/app/AppAgent.java
 java -cp "$d8" com.android.tools.r8.D8 --min-api 30 --output "out/bin/app-agent.jar" "$app_classes"/dev/ssal/app/*.class
 unzip -l "out/bin/app-agent.jar" | grep -q classes.dex

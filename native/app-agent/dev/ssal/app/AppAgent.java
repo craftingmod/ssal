@@ -2,6 +2,7 @@ package dev.ssal.app;
 
 import android.app.ActivityManager;
 import android.app.ActivityOptions;
+import android.app.TaskStackListener;
 import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -41,6 +42,7 @@ import android.view.MotionEvent;
 import android.view.Surface;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
@@ -152,6 +154,19 @@ public final class AppAgent {
             this.className = className;
             this.label = label;
             this.userId = userId;
+        }
+    }
+
+    private final class TaskEvents extends TaskStackListener {
+        private final Handler handler;
+
+        TaskEvents(Handler handler) {
+            this.handler = handler;
+        }
+
+        @Override
+        public void onTaskRemoved(int taskId) {
+            handler.post(() -> closeRemovedTask(taskId));
         }
     }
 
@@ -458,6 +473,14 @@ public final class AppAgent {
         frameWriter.start();
 
         Handler taskHandler = new Handler(Looper.getMainLooper());
+        try {
+            Class<?> listenerType = Class.forName("android.app.ITaskStackListener");
+            activityTaskManager.getClass().getMethod("registerTaskStackListener", listenerType)
+                    .invoke(activityTaskManager, new TaskEvents(taskHandler));
+            System.out.println("GUEST_APP_TASK_LISTENER=REGISTERED");
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
+            System.err.println("GUEST_APP_TASK_LISTENER_UNAVAILABLE=" + e);
+        }
         taskHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
@@ -1233,6 +1256,17 @@ public final class AppAgent {
         }
     }
 
+    private synchronized void closeRemovedTask(int taskId) {
+        if (taskId <= 0) return;
+        for (AppWindow win : windows.values()) {
+            if (win.taskId == taskId) {
+                System.out.println("GUEST_APP_TASK_REMOVED taskId=" + taskId + " windowId=" + win.windowId);
+                handleCloseWindow(win.windowId, true);
+                return;
+            }
+        }
+    }
+
     private void handleTouch(JSONObject req) {
         String windowId = req.optString("windowId", "");
         AppWindow win = windows.get(windowId);
@@ -1378,6 +1412,15 @@ public final class AppAgent {
         if (win == null) return;
         win.closed.set(true);
         win.pendingFrame.set(null);
+        if (notifyHost) {
+            try {
+                JSONObject resp = new JSONObject();
+                resp.put("op", "window_closed");
+                resp.put("windowId", windowId);
+                sendJson(resp);
+            } catch (JSONException ignored) {
+            }
+        }
         cancelTouchForWindow(win);
 
         if (activityTaskManager != null && removeTaskMethod != null) {
@@ -1404,15 +1447,6 @@ public final class AppAgent {
             win.screenWakeLock.release();
         }
 
-        if (notifyHost) {
-            try {
-                JSONObject resp = new JSONObject();
-                resp.put("op", "window_closed");
-                resp.put("windowId", windowId);
-                sendJson(resp);
-            } catch (Throwable ignored) {
-            }
-        }
     }
 
     private synchronized void cleanupAllWindows() {
