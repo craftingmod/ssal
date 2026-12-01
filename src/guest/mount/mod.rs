@@ -219,6 +219,7 @@ pub(super) fn verify(
     mode: &str,
     host_mount_namespace: &Path,
     force_regen: bool,
+    mount_userdata: impl FnOnce() -> io::Result<File>,
     admission: &mut Option<File>,
     profile: &Profile,
 ) -> io::Result<()> {
@@ -286,6 +287,8 @@ pub(super) fn verify(
     } else {
         None
     };
+    // ext4 resolves the userdata root inode's SELinux type as it mounts.
+    let _userdata_loop = mount_userdata()?;
     let mount_plan = compiler::compile(&compiler::CompileInput {
         profile,
         mode,

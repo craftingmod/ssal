@@ -1,6 +1,16 @@
 #!/system/bin/sh
 MODDIR=${0%/*}
 ROOT=/data/local/ssal
+# A WebUI command inherits the KernelSU app's cgroup, which Android can freeze.
+# Use the shell PID explicitly because Android's printf can run in a child process.
+if ! printf '%s\n' "$$" > /sys/fs/cgroup/cgroup.procs || ! grep -qx '0::/' "/proc/$$/cgroup"; then
+    echo 'cannot move daemon restart out of the calling cgroup' >&2
+    exit 1
+fi
+if ! command -v setsid >/dev/null 2>&1; then
+    echo 'setsid is unavailable' >&2
+    exit 1
+fi
 LOCK="$ROOT/run/restart.lock"
 if ! mkdir "$LOCK" 2>/dev/null; then
     echo 'restart already running or daemon directories unavailable' >&2
@@ -8,7 +18,7 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 trap 'rmdir "$LOCK"' EXIT
 pid=$(pidof ssald)
-if "$MODDIR/bin/ssal" status >/dev/null 2>&1; then
+if timeout 3 "$MODDIR/bin/ssal" status >/dev/null 2>&1; then
     "$MODDIR/bin/ssal" stop-for-restart || exit 1
     i=0
     while [ "$i" -lt 50 ] && pidof ssald >/dev/null 2>&1; do
@@ -20,7 +30,7 @@ elif [ -n "$pid" ]; then
     echo 'daemon is running but not responding' >&2
     exit 1
 fi
-"$MODDIR/bin/ssald" >> "$ROOT/logs/daemon.log" 2>&1 &
+setsid "$MODDIR/bin/ssald" </dev/null >> "$ROOT/logs/daemon.log" 2>&1 &
 if pidof ssal-relayd >/dev/null 2>&1; then
     "$MODDIR/bin/ssal" relay stop-for-restart >/dev/null 2>&1 || true
     i=0
@@ -44,7 +54,7 @@ if [ "$(/system/bin/runcon u:r:ssal_relayd:s0 /system/bin/id -Z 2>/dev/null)" = 
     if [ -x /data/adb/ksud ]; then
         /data/adb/ksud sepolicy patch "allow servicemanager ssal_relayd binder transfer" || exit 1
     fi
-    /system/bin/runcon u:r:ssal_relayd:s0 "$MODDIR/bin/ssal-relayd" >> "$ROOT/logs/relayd.log" 2>&1 &
+    setsid /system/bin/runcon u:r:ssal_relayd:s0 "$MODDIR/bin/ssal-relayd" </dev/null >> "$ROOT/logs/relayd.log" 2>&1 &
 else
     echo 'ssal_relayd SELinux context is unavailable' >&2
     exit 1

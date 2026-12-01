@@ -235,59 +235,6 @@ pub(crate) fn worker_admitted(
     let mut data_mounted = false;
     let mut system_mounted = false;
     let result = (|| {
-        let (data_loop, data_dev) =
-            crate::guest::mount::loop_device::loop_device(userdata, false, &loop_nodes)?;
-        crate::guest::mount::loop_device::check_loop_read(&data_loop, &data_dev, userdata)?;
-        crate::guest::mount::loop_device::mount_image(&data_dev, &data_target, false)
-            .map_err(|e| io::Error::other(format!("userdata mount failed: {e}")))?;
-        data_mounted = true;
-        let target_meta = fs::metadata(&data_target)?;
-        if target_meta.dev() != data_loop.metadata()?.rdev()
-            || target_meta.dev() == fs::metadata("/data")?.dev()
-        {
-            return Err(io::Error::other("userdata filesystem identity mismatch"));
-        }
-        let probe = data_target.join(format!(".ssal-prepare-probe-{}", std::process::id()));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&probe)?;
-        let probe_result = (|| {
-            file.write_all(b"ssal prepare probe")?;
-            file.sync_all()?;
-            if fs::read(&probe)? != b"ssal prepare probe" {
-                return Err(io::Error::other("userdata write/read mismatch"));
-            }
-            Ok(())
-        })();
-        drop(file);
-        let remove_result = fs::remove_file(&probe);
-        probe_result?;
-        remove_result?;
-        let data_info = fs::read_to_string("/proc/self/mountinfo")?;
-        let data_line = data_info
-            .lines()
-            .find(|line| line.split_whitespace().nth(4) == data_target.to_str())
-            .ok_or_else(|| io::Error::other("userdata mount missing from mountinfo"))?;
-        if !data_line
-            .split_once(" - ")
-            .is_some_and(|(_, fs)| fs.starts_with("ext4 "))
-            || !data_line.split_whitespace().nth(5).is_some_and(|options| {
-                ["rw", "nosuid", "nodev"]
-                    .iter()
-                    .all(|required| options.split(',').any(|o| o == *required))
-            })
-        {
-            return Err(io::Error::other(
-                "userdata mount must be ext4 rw,nosuid,nodev",
-            ));
-        }
-        println!(
-            "mount namespace: {}\nuserdata backing: {}\nuserdata ext4 write/read probe: OK\nuserdata mountinfo: {data_line}",
-            crate::guest::mount::namespace::current()?.display(),
-            userdata.display()
-        );
         let (system_loop, system_dev) =
             crate::guest::mount::loop_device::loop_device(system, true, &loop_nodes)?;
         crate::guest::mount::loop_device::check_loop_read(&system_loop, &system_dev, system)?;
@@ -315,25 +262,81 @@ pub(crate) fn worker_admitted(
             ),
             None => println!("image Android release: build.prop unavailable"),
         }
-        let info = fs::read_to_string("/proc/self/mountinfo")?;
-        let matches: Vec<&str> = info
-            .lines()
-            .filter(|line| {
-                line.split_whitespace().nth(4).is_some_and(|p| {
-                    p == system_target.to_string_lossy() || p == data_target.to_string_lossy()
+        let mount_userdata = || {
+            let (data_loop, data_dev) =
+                crate::guest::mount::loop_device::loop_device(userdata, false, &loop_nodes)?;
+            crate::guest::mount::loop_device::check_loop_read(&data_loop, &data_dev, userdata)?;
+            crate::guest::mount::loop_device::mount_image(&data_dev, &data_target, false)
+                .map_err(|e| io::Error::other(format!("userdata mount failed: {e}")))?;
+            data_mounted = true;
+            let target_meta = fs::metadata(&data_target)?;
+            if target_meta.dev() != data_loop.metadata()?.rdev()
+                || target_meta.dev() == fs::metadata("/data")?.dev()
+            {
+                return Err(io::Error::other("userdata filesystem identity mismatch"));
+            }
+            let probe = data_target.join(format!(".ssal-prepare-probe-{}", std::process::id()));
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&probe)?;
+            let probe_result = (|| {
+                file.write_all(b"ssal prepare probe")?;
+                file.sync_all()?;
+                if fs::read(&probe)? != b"ssal prepare probe" {
+                    return Err(io::Error::other("userdata write/read mismatch"));
+                }
+                Ok(())
+            })();
+            drop(file);
+            let remove_result = fs::remove_file(&probe);
+            probe_result?;
+            remove_result?;
+            let data_info = fs::read_to_string("/proc/self/mountinfo")?;
+            let data_line = data_info
+                .lines()
+                .find(|line| line.split_whitespace().nth(4) == data_target.to_str())
+                .ok_or_else(|| io::Error::other("userdata mount missing from mountinfo"))?;
+            if !data_line
+                .split_once(" - ")
+                .is_some_and(|(_, fs)| fs.starts_with("ext4 "))
+                || !data_line.split_whitespace().nth(5).is_some_and(|options| {
+                    ["rw", "nosuid", "nodev"]
+                        .iter()
+                        .all(|required| options.split(',').any(|o| o == *required))
                 })
-            })
-            .collect();
-        if matches.len() != 2 {
-            return Err(io::Error::other("could not find both mounts in mountinfo"));
-        }
-        println!(
-            "mount namespace: {}\nsystem backing: {}\nuserdata backing: {}\nmountinfo:\n{}",
-            crate::guest::mount::namespace::current()?.display(),
-            system.display(),
-            userdata.display(),
-            matches.join("\n")
-        );
+            {
+                return Err(io::Error::other(
+                    "userdata mount must be ext4 rw,nosuid,nodev",
+                ));
+            }
+            println!(
+                "mount namespace: {}\nuserdata backing: {}\nuserdata ext4 write/read probe: OK\nuserdata mountinfo: {data_line}",
+                crate::guest::mount::namespace::current()?.display(),
+                userdata.display()
+            );
+            let info = fs::read_to_string("/proc/self/mountinfo")?;
+            let matches: Vec<&str> = info
+                .lines()
+                .filter(|line| {
+                    line.split_whitespace().nth(4).is_some_and(|p| {
+                        p == system_target.to_string_lossy() || p == data_target.to_string_lossy()
+                    })
+                })
+                .collect();
+            if matches.len() != 2 {
+                return Err(io::Error::other("could not find both mounts in mountinfo"));
+            }
+            println!(
+                "mount namespace: {}\nsystem backing: {}\nuserdata backing: {}\nmountinfo:\n{}",
+                crate::guest::mount::namespace::current()?.display(),
+                system.display(),
+                userdata.display(),
+                matches.join("\n")
+            );
+            Ok(data_loop)
+        };
         crate::guest::mount::verify(
             &system_target,
             &system,
@@ -344,10 +347,10 @@ pub(crate) fn worker_admitted(
             mode,
             &host_mount_namespace,
             force_regen,
+            mount_userdata,
             &mut admission,
             &mount_profile::profile()?,
-        )?;
-        Ok(())
+        )
     })();
     let mut cleanup = Vec::new();
     if system_mounted

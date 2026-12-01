@@ -161,8 +161,13 @@ fn identity(path: &Path) -> io::Result<[u64; 2]> {
     Ok([m.dev(), m.ino()])
 }
 
+fn at_path<T>(path: &Path, result: io::Result<T>) -> io::Result<T> {
+    result.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+}
+
 fn check_isolation(config: &Config) -> io::Result<()> {
-    let namespace = fs::read_link("/proc/thread-self/ns/mnt")?;
+    let namespace_path = Path::new("/proc/thread-self/ns/mnt");
+    let namespace = at_path(namespace_path, fs::read_link(namespace_path))?;
     if unsafe { libc::geteuid() } != 0
         || namespace.to_string_lossy() == config.host_mount_namespace
         || !config.host_mount_namespace.starts_with("mnt:[")
@@ -172,12 +177,23 @@ fn check_isolation(config: &Config) -> io::Result<()> {
         || config.host_socket_identity.contains(&0)
         || config.session_owner_pid <= 1
         || unsafe { libc::getppid() } != config.session_owner_pid
-        || identity(Path::new(AREA))? == config.host_property_identity
-        || identity(Path::new("/data"))? == config.host_data_identity
-        || identity(Path::new(PERSIST_DIRECTORY))? == config.host_persistent_identity
-        || identity(Path::new("/dev/socket"))? == config.host_socket_identity
-        || fs::read_to_string("/sys/fs/selinux/enforce")?.trim() != "1"
-        || fs::read_to_string("/proc/self/attr/current")?.trim_matches(['\0', '\n'])
+        || at_path(Path::new(AREA), identity(Path::new(AREA)))? == config.host_property_identity
+        || at_path(Path::new("/data"), identity(Path::new("/data")))? == config.host_data_identity
+        || at_path(Path::new(PERSIST_DIRECTORY), identity(Path::new(PERSIST_DIRECTORY)))?
+            == config.host_persistent_identity
+        || at_path(Path::new("/dev/socket"), identity(Path::new("/dev/socket")))?
+            == config.host_socket_identity
+        || at_path(
+            Path::new("/sys/fs/selinux/enforce"),
+            fs::read_to_string("/sys/fs/selinux/enforce"),
+        )?
+        .trim()
+            != "1"
+        || at_path(
+            Path::new("/proc/self/attr/current"),
+            fs::read_to_string("/proc/self/attr/current"),
+        )?
+            .trim_matches(['\0', '\n'])
             != config.context("init", "u:r:ssal_property:s0", true)?
     {
         return Err(io::Error::other(
@@ -185,9 +201,14 @@ fn check_isolation(config: &Config) -> io::Result<()> {
         ));
     }
     let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statfs(c"/dev/__properties__".as_ptr(), &mut stat) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let area_path = Path::new("/dev/__properties__");
+    let statfs_result = if unsafe { libc::statfs(c"/dev/__properties__".as_ptr(), &mut stat) } == 0
+    {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    };
+    at_path(area_path, statfs_result)?;
     if stat.f_type as u64 != libc::TMPFS_MAGIC as u64 {
         return Err(io::Error::other("Guest property area must be tmpfs"));
     }
@@ -196,17 +217,19 @@ fn check_isolation(config: &Config) -> io::Result<()> {
         Path::new("/dev/socket"),
         Path::new(PERSIST_DIRECTORY),
     ] {
-        let m = fs::symlink_metadata(path)?;
+        let m = at_path(path, fs::symlink_metadata(path))?;
         if !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0 {
             return Err(io::Error::other("unsafe Guest property directory"));
         }
     }
-    if fs::read_dir(AREA)?.next().is_some() {
+    let mut area_entries = at_path(Path::new(AREA), fs::read_dir(AREA))?;
+    if at_path(Path::new(AREA), area_entries.next().transpose())?.is_some() {
         return Err(io::Error::other(
             "Guest area must be fresh; restart the whole Guest session",
         ));
     }
-    match fs::symlink_metadata("/dev/socket/property_service_for_system") {
+    let system_socket = Path::new("/dev/socket/property_service_for_system");
+    match at_path(system_socket, fs::symlink_metadata(system_socket)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         _ => {
             return Err(io::Error::other(

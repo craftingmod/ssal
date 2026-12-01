@@ -13,7 +13,7 @@ pub mod native;
 pub mod runtime;
 mod symbols;
 
-const VERSION: u32 = 112;
+const VERSION: u32 = 119;
 
 const HOST_MLS_ATTRIBUTES: &[&str] = &[
     "mlstrustedsubject",
@@ -1827,6 +1827,24 @@ pub fn generate(id: &str, inputs: &BTreeMap<String, String>) -> io::Result<Plan>
         }
     }
     concurrent::add_system_suspend_rules(&mut plan, &mut native_rules);
+    // The property service stats Guest /data and traverses it to reach /data/property.
+    if let (Some(init), Some(data)) = (
+        plan.types.get("init"),
+        plan.types.get("system_data_root_file"),
+    ) {
+        let rule = format!("allow {init} {data} dir {{ getattr search }}");
+        if plan.rules.insert(rule.clone()) {
+            for permission in ["getattr", "search"] {
+                native::record(
+                    &mut native_rules,
+                    rule.clone(),
+                    1,
+                    1,
+                    &[init, data, "dir", permission],
+                );
+            }
+        }
+    }
     // Property files are created under the directory type, then receive their final Guest label.
     if let (Some(init), Some(directory)) =
         (plan.types.get("init"), plan.types.get("properties_device"))
@@ -2178,6 +2196,30 @@ pub fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn property_service_can_stat_and_traverse_guest_data_root() -> io::Result<()> {
+        let plan = generate(
+            "p0001",
+            &BTreeMap::from([(
+                "policy.cil".into(),
+                "(type init) (type system_data_root_file) (type system_data_file)".into(),
+            )]),
+        )?;
+        let rule = "allow ssal_p0001_init ssal_p0001_system_data_root_file dir { getattr search }";
+        assert!(plan.rules.contains(rule));
+        for permission in ["getattr", "search"] {
+            assert!(plan.native_rules[rule].iter().any(|command| command.args
+                == [
+                    "ssal_p0001_init",
+                    "ssal_p0001_system_data_root_file",
+                    "dir",
+                    permission
+                ]));
+        }
+        Ok(())
+    }
+
     #[test]
     fn classpath_exports_can_commit_temp_file_with_guest_only_permissions() -> io::Result<()> {
         let plan = generate(
