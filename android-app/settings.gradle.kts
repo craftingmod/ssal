@@ -24,4 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "SsalSurface"
 include(":app")
- 
+include(":guest-app")
