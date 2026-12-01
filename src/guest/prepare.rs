@@ -211,6 +211,9 @@ pub(crate) fn worker_admitted(
         .then(crate::guest::cgroup::layout::lock_guest_cgroups)
         .transpose()?;
     crate::diagnostics::selinux::servicemanager::check_recovery()?;
+    if mode == "--guest-start-worker" {
+        crate::guest::compat::kernelsu::prearm_host_pkg_observer();
+    }
     let host_mount_namespace = crate::guest::mount::namespace::enter()?;
     let system_target = base.join("system");
     let mut loop_nodes =
