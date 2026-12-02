@@ -31,6 +31,12 @@ fn main() {
                 }
                 return Ok(());
             }
+            cli::Action::Avc(action) => {
+                if std::env::var(ssal::ipc::APP_RELAY_ENV).as_deref() == Ok("1") {
+                    return Err("run 'ssal avc' directly on the Host".into());
+                }
+                return run_avc_command(action);
+            }
             cli::Action::Relay(relay_args) => run_relay_command(&relay_args)?,
             cli::Action::AddFd(request) => {
                 send_daemon_request(&request, Some(std::io::stdin().as_raw_fd()))?
@@ -59,6 +65,46 @@ fn main() {
         std::process::exit(1);
     }
 }
+
+#[cfg(unix)]
+fn run_avc_command(action: cli::Avc) -> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, io, path::Path};
+
+    let instance = Path::new("/sys/kernel/tracing/instances/ssal-avc");
+    let enable = instance.join("events/avc/selinux_audited/enable");
+    let write = |path: &Path, value: &str| -> Result<(), String> {
+        use io::Write;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|mut file| file.write_all(value.as_bytes()))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))
+    };
+    match action {
+        cli::Avc::On => {
+            match fs::create_dir(instance) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("cannot create {}: {e}", instance.display()).into()),
+            }
+            write(&instance.join("tracing_on"), "1\n")?;
+            write(&enable, "1\n")?;
+        }
+        cli::Avc::Log => {
+            let trace = instance.join("trace");
+            let mut file = fs::File::open(&trace)
+                .map_err(|e| format!("cannot open {}: {e}", trace.display()))?;
+            io::copy(&mut file, &mut io::stdout().lock())?;
+        }
+        cli::Avc::Off => {
+            if instance.try_exists()? {
+                write(&enable, "0\n")?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn send_daemon_request(
     request: &ssal::unix::Request,

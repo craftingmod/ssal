@@ -19,6 +19,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "Stream the running Guest profile's captured Android logs",
     ),
     (
+        "avc",
+        "<on|log|off>",
+        "Capture audited SELinux events in a dedicated Host trace buffer",
+    ),
+    (
         "doctor",
         "[PROFILE_NAME]",
         "Check the daemon or a guest profile",
@@ -140,9 +145,17 @@ pub enum Action {
     Help(Option<String>),
     Version,
     Probe,
+    Avc(Avc),
     Relay(Vec<String>),
     AddFd(Request),
     Request(Request, Option<String>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Avc {
+    On,
+    Log,
+    Off,
 }
 
 pub fn help(command: Option<&str>) -> String {
@@ -168,6 +181,9 @@ pub fn help(command: Option<&str>) -> String {
     }
     if command == Some("logcat") {
         text.push_str("  -d               Dump captured logs and exit\n");
+    }
+    if command == Some("avc") {
+        text.push_str("\nRun on the Host with tracefs access. 'on' starts capture, 'log' dumps the current buffer, and 'off' stops capture and retains the buffer.\n");
     }
     if command == Some("probe") {
         text.push_str("\nKinds: lock-sysconfig, lock-rro, lock-mount-plain, lock-mount-context,\n       lock-mount-relabel, lock-target-plain, lock-target-context\nOptions: --dry-run, --execute --acknowledge-risk, --image PATH,\n         --guest-root PATH, --apk PATH, --method METHOD,\n         --sysconfig-image PATH, --sysconfig-sha256 HASH, --fail-at STAGE\n");
@@ -293,6 +309,14 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
                 "unexpected"
             }
         ));
+    }
+    if *command == "avc" {
+        return match operands[0].as_str() {
+            "on" => Ok(Action::Avc(Avc::On)),
+            "log" => Ok(Action::Avc(Avc::Log)),
+            "off" => Ok(Action::Avc(Avc::Off)),
+            _ => Err(format!("Usage: ssal {command} {usage}")),
+        };
     }
     if *command == "allow" {
         let name = &operands[0];
@@ -646,11 +670,29 @@ mod tests {
     }
 
     #[test]
+    fn avc_accepts_only_known_subcommands() {
+        for (word, expected) in [("on", Avc::On), ("log", Avc::Log), ("off", Avc::Off)] {
+            assert!(
+                matches!(parse_words(&["avc", word]), Ok(Action::Avc(action)) if action == expected)
+            );
+        }
+        assert!(matches!(
+            parse_words(&["avc", "--help"]),
+            Ok(Action::Help(_))
+        ));
+        for args in [&["avc"][..], &["avc", "unknown"], &["avc", "log", "extra"]] {
+            assert!(parse_words(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
     fn existing_requests_and_internal_commands_are_preserved() {
-        for (command, _, _) in COMMANDS
-            .iter()
-            .filter(|c| !matches!(c.0, "probe" | "shell" | "exec" | "relay" | "add-fd" | "image" | "profile"))
-        {
+        for (command, _, _) in COMMANDS.iter().filter(|c| {
+            !matches!(
+                c.0,
+                "probe" | "shell" | "exec" | "avc" | "relay" | "add-fd" | "image" | "profile"
+            )
+        }) {
             let args = match *command {
                 "add" => vec![*command, "image", "/tmp/image.img"],
                 "allow" => vec![*command, "alyac.android.ssal"],

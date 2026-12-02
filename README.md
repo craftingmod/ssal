@@ -143,6 +143,22 @@ ssal stop profile1
 
 May have Guest profile1 stop failed, then just hard reboot host os.
 
+### Capture SELinux AVC events
+
+Run these commands on the Host as root with access to tracefs and the
+`avc:selinux_audited` kernel tracepoint.
+
+```sh
+ssal avc on
+# Run the action you want to investigate, such as starting the Guest.
+ssal avc off
+ssal avc log
+```
+
+`log` prints the current trace buffer and exits. It also works during capture.
+The dedicated buffer contains audited events from both Host and Guest. `off`
+stops capture and keeps the buffer available. Running `on` again reuses it.
+
 ## Profile configuration
 
 `ssal config <profile>` prints all profile settings as a JSON object on stdout.
