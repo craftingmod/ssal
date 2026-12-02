@@ -1121,6 +1121,7 @@ impl PassthroughFs {
     }
 }
 
+#[cfg(test)]
 pub fn stat_to_fuse_attr(st: &libc::stat, nodeid: u64) -> FuseAttr {
     stat_to_fuse_attr_with_uid(st, nodeid, EXPOSED_UID)
 }

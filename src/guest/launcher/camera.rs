@@ -269,7 +269,7 @@ fn send_ring_hello(
         return Err(io::Error::last_os_error());
     }
     let read_only = unsafe { OwnedFd::from_raw_fd(raw) };
-    let sent = unsafe { send_packet_with_fd(guest_fd, hdr, payload, read_only.as_raw_fd()) };
+    let sent = send_packet_with_fd(guest_fd, hdr, payload, read_only.as_raw_fd());
     if sent != (hdr.len() + payload.len()) as isize {
         return Err(io::Error::last_os_error());
     }

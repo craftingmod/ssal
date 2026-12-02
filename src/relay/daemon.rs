@@ -34,7 +34,7 @@ struct CliRequest {
 }
 
 #[derive(Serialize)]
-struct CliResponse {
+pub(crate) struct CliResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
     ok: bool,
@@ -362,11 +362,12 @@ fn truncate_utf8(bytes: &[u8]) -> String {
     text
 }
 
-pub fn execute_cli_args(ssal_bin: &Path, args: &[String]) -> CliResponse {
+#[cfg(test)]
+pub(crate) fn execute_cli_args(ssal_bin: &Path, args: &[String]) -> CliResponse {
     execute_cli_args_with_fd(ssal_bin, args, None)
 }
 
-pub fn execute_cli_args_with_fd(
+pub(crate) fn execute_cli_args_with_fd(
     ssal_bin: &Path,
     args: &[String],
     stdin_fd: Option<OwnedFd>,
