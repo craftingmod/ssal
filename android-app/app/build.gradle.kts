@@ -80,6 +80,8 @@ android {
     }
 }
 
+apply(from = rootProject.file("ci-signing.gradle"))
+
 dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.activity.ktx)

@@ -40,3 +40,6 @@ __pycache__/
 # researchs
 
 .research-*/
+
+# Sign
+ssal.p12

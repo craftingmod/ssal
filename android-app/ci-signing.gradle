@@ -1,0 +1,14 @@
+def keystore = providers.environmentVariable('SSAL_SIGNING_KEYSTORE').orNull
+def password = providers.environmentVariable('SSAL_SIGNING_STORE_PASSWORD').orNull
+if (keystore == null && password == null) return
+if (!keystore || !password) throw new GradleException('Set both SSAL_SIGNING_KEYSTORE and SSAL_SIGNING_STORE_PASSWORD.')
+
+def ciSigning = android.signingConfigs.create('ci') {
+    storeFile = file(keystore)
+    storeType = 'PKCS12'
+    storePassword = password
+    keyAlias = 'ssal'
+    keyPassword = password
+}
+android.buildTypes.debug.signingConfig = ciSigning
+android.buildTypes.release.signingConfig = ciSigning

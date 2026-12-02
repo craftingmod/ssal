@@ -32,6 +32,8 @@ android {
     }
 }
 
+apply(from = rootProject.file("ci-signing.gradle"))
+
 dependencies {
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.appcompat)

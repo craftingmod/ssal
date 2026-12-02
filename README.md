@@ -191,7 +191,9 @@ Detailed information is on [FEAT.md](./FEAT.md).
 bun run build
 ```
 
-Inside a builder container, run `bun run build:raw` to start the build directly. Pass `:app:assembleRelease` to either command to build the release Surface app.
+Inside a builder container, run `bun run build:raw` to start the build directly. Local builds default to Debug for both APKs and use the Android Gradle Plugin's debug key.
+
+GitHub Actions signs both APKs with the repository signing key and uploads `ssal-release` for `main` and release tags, or `ssal-debug` for `dev` pushes. A release tag must point to a commit on `main` to publish a GitHub Release.
 
 ### AIDL sources
 

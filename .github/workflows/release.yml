@@ -1,8 +1,8 @@
-name: Build and publish release
+name: Build signed APKs and publish releases
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     tags: ['**']
   workflow_dispatch:
     inputs:
@@ -15,14 +15,12 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  build:
     if: ${{ !github.event.deleted }}
     runs-on: ubuntu-24.04
     env:
       SSAL_BUILDER_IMAGE: ghcr.io/craftingmod/ssal-builder:v0.1.0@sha256:f2184a3a6e35e0518c7652667750b95b1b19512338cf92e300dd79608f53913e
-
-    permissions:
-      contents: write
+      SSAL_BUILD_VARIANT: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'debug' || 'release' }}
 
     defaults:
       run:
@@ -32,67 +30,49 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && '0' || '1' }}
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || '' }}
 
-      - name: Pull release container
+      - name: Verify release tag is on main
+        if: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
+
+      - name: Pull builder container
         run: docker pull "$SSAL_BUILDER_IMAGE"
 
-      - name: Build APK and module ZIP
-        run: |
-          docker run --rm \
-            --env CI=true \
-            --volume "$GITHUB_WORKSPACE:/src" \
-            "$SSAL_BUILDER_IMAGE" bash -euc '
-              bun run build:raw :app:assembleRelease
-            '
-
-          unzip -tq out/ssal-module.zip
-
-      # Release-only steps
-      - name: Sign and verify release APK
-        if: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
+      - name: Build and verify signed APKs and module ZIP
         env:
           SSAL_SIGNING_KEYSTORE_BASE64: ${{ secrets.SSAL_SIGNING_KEYSTORE_BASE64 }}
           SSAL_SIGNING_STORE_PASSWORD: ${{ secrets.SSAL_SIGNING_STORE_PASSWORD }}
-        run: |
-          : "${SSAL_SIGNING_KEYSTORE_BASE64:?Set the SSAL_SIGNING_KEYSTORE_BASE64 repository secret}"
-          : "${SSAL_SIGNING_STORE_PASSWORD:?Set the SSAL_SIGNING_STORE_PASSWORD repository secret}"
+        run: bash scripts/build-ci-signed.sh
 
-          keystore=$(mktemp "$RUNNER_TEMP/ssal-signing.XXXXXX")
-          trap 'rm -f -- "$keystore"' EXIT
+      - name: Upload signed APKs and module ZIP
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ssal-${{ env.SSAL_BUILD_VARIANT }}
+          if-no-files-found: error
+          path: |
+            out/ssal-surface.apk
+            out/ssal-guest.apk
+            out/ssal-module.zip
 
-          printf '%s' "$SSAL_SIGNING_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-          unset SSAL_SIGNING_KEYSTORE_BASE64
-
-          docker run --rm --network none \
-            --env SSAL_SIGNING_STORE_PASSWORD \
-            --mount "type=bind,source=$keystore,target=/signing.p12,readonly" \
-            --mount "type=bind,source=$GITHUB_WORKSPACE/android-app/app/build/outputs/apk/release/app-release-unsigned.apk,target=/unsigned.apk,readonly" \
-            --mount "type=bind,source=$GITHUB_WORKSPACE/out,target=/out" \
-            "$SSAL_BUILDER_IMAGE" bash -euc '
-              apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-
-              "$apksigner" sign \
-                --ks /signing.p12 \
-                --ks-type PKCS12 \
-                --ks-key-alias ssal \
-                --ks-pass env:SSAL_SIGNING_STORE_PASSWORD \
-                --key-pass env:SSAL_SIGNING_STORE_PASSWORD \
-                --debuggable-apk-permitted false \
-                --alignment-preserved true \
-                --v4-signing-enabled false \
-                --out /out/ssal-surface.apk /unsigned.apk
-
-              "$apksigner" verify --print-certs /out/ssal-surface.apk
-            '
-
-          unzip -p out/ssal-surface.apk assets/ssal-module.zip |
-            cmp out/ssal-module.zip -
+  publish:
+    needs: build
+    if: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ssal-release
+          path: out
 
       - name: Publish GitHub release
-        if: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           release_flags=(--verify-tag --generate-notes)
@@ -102,4 +82,4 @@ jobs:
           fi
 
           gh release create "${release_flags[@]}" -- "$RELEASE_TAG" \
-            out/ssal-surface.apk out/ssal-module.zip
+            out/ssal-surface.apk out/ssal-guest.apk out/ssal-module.zip

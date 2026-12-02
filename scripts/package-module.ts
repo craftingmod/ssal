@@ -4,6 +4,9 @@ import AdmZip from "adm-zip"
 import { existsSync } from "node:fs"
 import { createHash } from "node:crypto"
 
+const variant = process.argv[2] ?? "debug"
+if (variant !== "debug" && variant !== "release") throw new Error(`Unsupported Guest APK variant: ${variant}`)
+
 // Keep ZIP metadata deterministic, including the Unix executable permissions.
 const entries: { name: string; path: string; mode: number }[] = [
   ...[
@@ -75,7 +78,7 @@ const entries: { name: string; path: string; mode: number }[] = [
   })),
   {
     name: "bin/ssal-guest.apk",
-    path: "android-app/guest-app/build/outputs/apk/debug/guest-app-debug.apk",
+    path: `android-app/guest-app/build/outputs/apk/${variant}/guest-app-${variant}.apk`,
     mode: 0o100644,
   },
 ]
