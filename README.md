@@ -185,11 +185,13 @@ Detailed information is on [FEAT.md](./FEAT.md).
 
 ## Build
 
-Use WSLc or Linux(manual rust/android ndk/jdk dependency required),
+`bun run build` uses the [ssal-builder image](https://github.com/craftingmod/ssal-builder). On Windows it sets up and starts the WSLc builder. On Linux it runs a Docker container.
 
 ```
 bun run build
 ```
+
+Inside a builder container, run `bun run build:raw` to start the build directly. Pass `:app:assembleRelease` to either command to build the release Surface app.
 
 ### AIDL sources
 

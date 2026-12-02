@@ -18,6 +18,8 @@ jobs:
   release:
     if: ${{ !github.event.deleted }}
     runs-on: ubuntu-24.04
+    env:
+      SSAL_BUILDER_IMAGE: ghcr.io/craftingmod/ssal-builder:v0.1.0@sha256:f2184a3a6e35e0518c7652667750b95b1b19512338cf92e300dd79608f53913e
 
     permissions:
       contents: write
@@ -32,103 +34,19 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || '' }}
 
-      # Docker builder cache
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Pull release container
+        run: docker pull "$SSAL_BUILDER_IMAGE"
 
-      - name: Build release container
-        uses: docker/build-push-action@v6
-        with:
-          context: containers/builder
-          file: containers/builder/Containerfile
-          target: ci
-          tags: ssal-builder:ci
-          load: true
-          cache-from: type=gha,scope=ssal-builder
-          cache-to: type=gha,scope=ssal-builder,mode=max
-
-      # Cargo cache
-      - name: Restore Cargo cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ runner.temp }}/ssal-cache/cargo/registry
-            ${{ runner.temp }}/ssal-cache/cargo/git
-            ${{ runner.temp }}/ssal-cache/cargo/target
-          key: cargo-v1-${{ runner.os }}-arm64-${{ hashFiles('containers/builder/Containerfile') }}-${{ hashFiles('**/Cargo.lock') }}-${{ github.run_id }}
-          restore-keys: |
-            cargo-v1-${{ runner.os }}-arm64-${{ hashFiles('containers/builder/Containerfile') }}-${{ hashFiles('**/Cargo.lock') }}-
-            cargo-v1-${{ runner.os }}-arm64-${{ hashFiles('containers/builder/Containerfile') }}-
-
-      # Gradle cache
-      - name: Restore Gradle cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ runner.temp }}/ssal-cache/gradle/caches
-            ${{ runner.temp }}/ssal-cache/gradle/wrapper
-          key: gradle-v1-${{ runner.os }}-${{ hashFiles('containers/builder/Containerfile') }}-${{ hashFiles('android-app/**/*.gradle*', 'android-app/**/gradle-wrapper.properties', 'android-app/**/libs.versions.toml') }}-${{ github.run_id }}
-          restore-keys: |
-            gradle-v1-${{ runner.os }}-${{ hashFiles('containers/builder/Containerfile') }}-${{ hashFiles('android-app/**/*.gradle*', 'android-app/**/gradle-wrapper.properties', 'android-app/**/libs.versions.toml') }}-
-            gradle-v1-${{ runner.os }}-${{ hashFiles('containers/builder/Containerfile') }}-
-
-      # Bun cache
-      - name: Restore Bun cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/ssal-cache/bun
-          key: bun-v1-${{ runner.os }}-${{ hashFiles('containers/builder/Containerfile', '**/bun.lock', '**/bun.lockb') }}
-          restore-keys: |
-            bun-v1-${{ runner.os }}-
-
-      - name: Prepare cache directories
-        run: |
-          CACHE_DIR="$RUNNER_TEMP/ssal-cache"
-
-          mkdir -p \
-            "$CACHE_DIR/cargo/registry" \
-            "$CACHE_DIR/cargo/git" \
-            "$CACHE_DIR/cargo/target" \
-            "$CACHE_DIR/gradle/caches" \
-            "$CACHE_DIR/gradle/wrapper" \
-            "$CACHE_DIR/bun"
-
-      # Build with persistent cache mounts
       - name: Build APK and module ZIP
         run: |
-          CACHE_DIR="$RUNNER_TEMP/ssal-cache"
-
           docker run --rm \
             --env CI=true \
-            --env CARGO_INCREMENTAL=0 \
-            --env GRADLE_OPTS=-Dorg.gradle.caching=true \
-            --env BUN_INSTALL_CACHE_DIR=/root/.bun/install/cache \
             --volume "$GITHUB_WORKSPACE:/src" \
-            --volume "$CACHE_DIR/cargo/registry:/usr/local/cargo/registry" \
-            --volume "$CACHE_DIR/cargo/git:/usr/local/cargo/git" \
-            --volume "$CACHE_DIR/cargo/target:/build/target" \
-            --volume "$CACHE_DIR/gradle/caches:/root/.gradle/caches" \
-            --volume "$CACHE_DIR/gradle/wrapper:/root/.gradle/wrapper" \
-            --volume "$CACHE_DIR/bun:/root/.bun/install/cache" \
-            ssal-builder:ci bash -euc '
-              chmod +x android-app/gradlew
-              bun install --frozen-lockfile
-              bun run build :app:assembleRelease
+            "$SSAL_BUILDER_IMAGE" bash -euc '
+              bun run build:raw :app:assembleRelease
             '
 
           unzip -tq out/ssal-module.zip
-
-      # Docker writes cache files as root.
-      - name: Fix cache ownership
-        if: always()
-        run: |
-          sudo chown -R "$(id -u):$(id -g)" \
-            "$RUNNER_TEMP/ssal-cache"
-
-      - name: Show cache disk usage
-        if: always()
-        run: |
-          du -sh "$RUNNER_TEMP/ssal-cache/"* || true
 
       # Release-only steps
       - name: Sign and verify release APK
@@ -151,7 +69,7 @@ jobs:
             --mount "type=bind,source=$keystore,target=/signing.p12,readonly" \
             --mount "type=bind,source=$GITHUB_WORKSPACE/android-app/app/build/outputs/apk/release/app-release-unsigned.apk,target=/unsigned.apk,readonly" \
             --mount "type=bind,source=$GITHUB_WORKSPACE/out,target=/out" \
-            ssal-builder:ci bash -euc '
+            "$SSAL_BUILDER_IMAGE" bash -euc '
               apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
 
               "$apksigner" sign \

@@ -6,7 +6,7 @@ const tasks = args.length > 0 ? args : [":app:assembleDebug"]
 const command =
   process.platform === "win32"
     ? ["cmd.exe", "/c", "gradlew.bat", ...tasks]
-    : ["./gradlew", ...tasks]
+    : ["bash", "./gradlew", ...tasks]
 
 const child = Bun.spawn(command, {
   cwd,
