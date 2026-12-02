@@ -43,6 +43,7 @@ android {
     compileSdk {
         version = release(37)
     }
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "alyac.android.ssal"
