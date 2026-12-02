@@ -12,9 +12,9 @@ if (Test-Path $stubs) { Remove-Item -Recurse -Force $stubs }
 if (Test-Path $classes) { Remove-Item -Recurse -Force $classes }
 New-Item -ItemType Directory -Force $stubs, $classes, "$repo/out/bin" | Out-Null
 $stubFiles = Get-ChildItem "$repo/native/wifi-agent/stubs/android/net/*.java" | ForEach-Object { $_.FullName }
-& javac --release 8 -classpath $androidJar -d $stubs @stubFiles
+& javac --release 17 -classpath $androidJar -d $stubs @stubFiles
 if ($LASTEXITCODE) { throw 'javac stubs failed' }
-& javac --release 8 -classpath "$androidJar;$stubs" -d $classes "$repo/native/wifi-agent/dev/ssal/net/WifiAgent.java"
+& javac --release 17 -classpath "$androidJar;$stubs" -d $classes "$repo/native/wifi-agent/dev/ssal/net/WifiAgent.java"
 if ($LASTEXITCODE) { throw 'javac WifiAgent failed' }
 $classFiles = Get-ChildItem "$classes/dev/ssal/net/*.class" | ForEach-Object { $_.FullName }
 & java -cp "$($tools.FullName)/lib/d8.jar" com.android.tools.r8.D8 --min-api 30 --output "$repo/out/bin/wifi-agent.jar" @classFiles

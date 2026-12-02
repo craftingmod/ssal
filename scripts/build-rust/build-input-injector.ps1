@@ -7,7 +7,7 @@ $platform = Get-ChildItem "$sdk/platforms" -Directory | Where-Object { Test-Path
 if (!$platform) { throw 'Android SDK platforms/android.jar missing' }
 $classes = "$repo/out/input-injector/classes"
 New-Item -ItemType Directory -Force $classes, "$repo/out/bin" | Out-Null
-& javac --release 8 -classpath "$($platform.FullName)/android.jar" -d $classes "$repo/native/input-injector/dev/ssal/input/InputInjector.java"
+& javac --release 17 -classpath "$($platform.FullName)/android.jar" -d $classes "$repo/native/input-injector/dev/ssal/input/InputInjector.java"
 if ($LASTEXITCODE) { throw 'javac failed' }
 & java -cp "$($tools.FullName)/lib/d8.jar" com.android.tools.r8.D8 --min-api 30 --output "$repo/out/bin/input-injector.jar" "$classes/dev/ssal/input/InputInjector.class"
 if ($LASTEXITCODE) { throw 'D8 failed' }
